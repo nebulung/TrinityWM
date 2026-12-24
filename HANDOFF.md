@@ -1,0 +1,98 @@
+# TrinityWM handoff
+
+Written 2026-12-24 on Windows, for a fresh Claude chat on the Linux Mint
+laptop. Read `TrinityWM.md` (the brief) first, then this. The brief still
+applies in full; this file records what has been decided since.
+
+## Where things stand
+
+The design for milestone one is approved. No compositor code exists, nothing
+has been built, and this folder is not a git repository yet.
+
+| File | What it is | Status |
+|---|---|---|
+| `TrinityWM.md` | The brief | The user's own; don't change it unasked |
+| `CLAUDE.md` | Working rules: keep chats short | Applies on the laptop too |
+| `config/trinitywm.conf` | The settings format, with the defaults | Approved |
+| `themes/reliquary/theme.conf` | The theme format, and the example theme | Approved |
+| `themes/reliquary/make-art.py` | Draws the theme's six PNGs (needs Pillow) | Works; matches the preview |
+| `theme-preview/index.html` | Preview of three looks and the bar; open in a browser | Reference only |
+| `Emerald Theme/` | "A New Hope" by jurialmunkey, for inspiration | Never commit or bundle: no licence found |
+
+## Decided
+
+- **Look:** Reliquary, black iron with a strip of stained glass. This is the
+  "dark glass" example theme the brief asks for.
+- **Formats:** both files use `Section { Key = "value" }`, so one parser reads
+  both. The comments in the two files are the specification. Ask the user
+  before changing either format.
+- **Errors:** a bad line logs a warning with its line number and is skipped.
+  Missing keys use defaults. Nothing in either file may crash TrinityWM.
+- **Extras the user approved beyond the brief:** the `Mouse` section
+  (Mod+drag to move or resize) and the `Exec` action.
+- **`Width = "Title"`** in the theme's `Titlebar` section fits the titlebar
+  pictures to the title text. Reliquary doesn't use it, so test it separately.
+- **Bar:** a separate layer-shell program in milestone two, not part of the
+  window manager. The commented-out `Bar` section in `theme.conf` is a sketch
+  for it, and its pictures don't exist yet.
+
+## Still open: ask, don't assume
+
+- **Licence:** not chosen. Don't add a LICENSE file or name one.
+- **Nested Mod key:** `NestedModifier = "Alt"` is an untested placeholder, and
+  Cinnamon may use Alt+drag itself. Test before relying on it.
+- **Test apps:** `foot` is proposed as the terminal, not yet installed or
+  tested. Don't rely on Mint's usual terminal: it may draw its own titlebar,
+  or open in Cinnamon instead of inside TrinityWM.
+- **Title shadow:** the preview draws a soft dark shadow behind the title text.
+  `theme.conf` has no key for it. Raise it when title text is working.
+
+## First steps on the laptop
+
+1. Look up the Mint version and the wlroots package. These only read:
+
+   ```
+   cat /etc/os-release
+   apt-cache policy libwlroots-dev
+   apt-cache search wlroots
+   echo "$XDG_SESSION_TYPE"
+   ```
+
+   From looking it up on Windows: Mint 22 should offer wlroots 0.17, which is
+   new enough. Mint 21 offers 0.15, which is too old; in that case stop and
+   explain the options, as the brief says.
+2. Get tinywl from the wlroots release tag that matches the package, and check
+   its licence.
+3. Tell the user which packages are needed and why, before installing any.
+4. Show the commit list below, corrected for what you found, and wait for the
+   user's go-ahead before writing code.
+
+To check the Mod key, run the first nested build in Cinnamon and log each key
+and mouse press that reaches it. Try Alt, Super and Ctrl+Alt, each with Return,
+Q, Shift+E, left-drag and right-drag. Choose one where everything arrives and
+Cinnamon does nothing, then update the default in `trinitywm.conf`.
+
+## Proposed commits (not yet approved)
+
+Each one should build and run.
+
+1. Repository setup: README with credits to PekWM, Emerald and Openbox, the
+   design files, and a `.gitignore` that covers `Emerald Theme/`.
+2. A minimal compositor in the shape of tinywl, built with Meson, running in a
+   window inside Cinnamon.
+3. Windows open, focus, raise and close; size limits set by apps are respected.
+4. The shared parser, with small tests that include broken files.
+5. Read `trinitywm.conf`: shortcuts, Mod+drag, terminal. Settle the nested key.
+6. Server-side decorations through xdg-decoration, plus the older KDE protocol
+   if available. A plain built-in frame, and never two titlebars.
+7. Load `theme.conf` and its PNGs into one theme object, with fallbacks.
+8. Draw the nine-piece frame with real transparency, focused and unfocused.
+9. Title text: font, alignment, shortening, live updates, `Width = "Title"`.
+10. Clicks that follow the artwork: click-through, titlebar drag, resize zones.
+11. Close button: hover, pressed, and cancel when released outside.
+12. Go through "Done when" in the brief and finish the README.
+
+## Message to start the new chat with
+
+> Read TrinityWM.md and HANDOFF.md. Do the first steps in the handoff, then
+> show me the plan and wait for my go-ahead.
