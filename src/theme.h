@@ -89,8 +89,23 @@ struct theme_button {
 	cairo_surface_t *image[THEME_BUTTON_STATES]; /* never NULL when shown */
 };
 
+/* Kinds of window that a theme can draw differently, with a Variant
+ * block. Order matters: when several apply, the first one the theme has
+ * wins (see theme_pick). */
+enum theme_variant {
+	THEME_VARIANT_URGENT,
+	THEME_VARIANT_SHADED,
+	THEME_VARIANT_MAXIMIZED,
+	THEME_VARIANT_BORDERLESS,
+	THEME_VARIANT_DIALOG,
+	THEME_VARIANTS
+};
+
 struct theme {
 	char *name;
+	/* The main theme with each Variant block laid over it, or NULL if the
+	 * theme has no such block. Variants have no variants. */
+	struct theme *variants[THEME_VARIANTS];
 	double image_scale;
 
 	struct theme_picture frame;   /* always present */
@@ -144,6 +159,13 @@ struct theme *theme_load(const char *name, const char *const *dirs,
 struct theme *theme_load_dir(const char *dir, conf_warn_fn warn, void *data);
 
 void theme_destroy(struct theme *theme);
+
+/* The name a Variant block uses, such as "Dialog". */
+const char *theme_variant_name(enum theme_variant variant);
+
+/* The look for a window: the first variant in enum order whose bit
+ * (1 << variant) is set in kinds and that the theme has, else the theme. */
+const struct theme *theme_pick(const struct theme *theme, unsigned kinds);
 
 /* The smallest width a resize zone can have, whatever the theme says. */
 #define THEME_MIN_GRAB 4

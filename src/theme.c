@@ -252,6 +252,9 @@ void theme_destroy(struct theme *t) {
 	if (!t) {
 		return;
 	}
+	for (int v = 0; v < THEME_VARIANTS; v++) {
+		theme_destroy(t->variants[v]);
+	}
 	clear_picture(&t->frame);
 	clear_picture(&t->titlebar.picture);
 	clear_buttons(t);
@@ -264,6 +267,23 @@ void theme_destroy(struct theme *t) {
 	free(t);
 }
 
+static const char *const variant_names[THEME_VARIANTS] = {
+	"Urgent", "Shaded", "Maximized", "Borderless", "Dialog",
+};
+
+const char *theme_variant_name(enum theme_variant variant) {
+	return variant < THEME_VARIANTS ? variant_names[variant] : "?";
+}
+
+const struct theme *theme_pick(const struct theme *theme, unsigned kinds) {
+	for (int v = 0; v < THEME_VARIANTS; v++) {
+		if ((kinds & (1u << v)) && theme->variants[v]) {
+			return theme->variants[v];
+		}
+	}
+	return theme;
+}
+
 /* ---- Loading theme.conf ------------------------------------------------- */
 
 struct loader {
@@ -273,6 +293,9 @@ struct loader {
 	const char *path;      /* theme.conf, for warnings */
 	conf_warn_fn warn;
 	void *data;
+	/* Loading a variant: entries before this index are the main theme's,
+	 * already warned about, as is anything not tied to an entry. */
+	size_t quiet_below;
 };
 
 static void warnf(struct loader *ld, const struct conf_entry *at,
@@ -286,6 +309,10 @@ static void warnf(struct loader *ld, const struct conf_entry *at,
 	va_start(ap, fmt);
 	vsnprintf(msg, sizeof(msg), fmt, ap);
 	va_end(ap);
+	if (ld->quiet_below &&
+			(!at || (size_t)(at - ld->conf->entries) < ld->quiet_below)) {
+		return;
+	}
 	if (ld->warn) {
 		ld->warn(ld->data, at ? at->file : ld->path, at ? at->line : 0, msg);
 	}
@@ -474,47 +501,86 @@ static int button_kind(const char *name) {
 	return -1;
 }
 
+/* Whether section is prefix or inside it. Names ignore case. */
+static bool in_section(const char *section, const char *prefix) {
+	size_t n = strlen(prefix);
+	return strncasecmp(section, prefix, n) == 0 &&
+		(section[n] == '\0' || section[n] == '.');
+}
+
+static int variant_kind(const char *name, size_t len) {
+	for (int v = 0; v < THEME_VARIANTS; v++) {
+		if (strlen(variant_names[v]) == len &&
+				strncasecmp(name, variant_names[v], len) == 0) {
+			return v;
+		}
+	}
+	return -1;
+}
+
+/* Warn about an entry no section or key of the theme matches. section is
+ * e's section, or the part after "Variant.Name." in a variant. */
+static void check_entry(struct loader *ld, const struct conf_entry *e,
+		const char *section) {
+	/* The bar program will read these; the window manager skips them. */
+	if (in_section(section, "Bar")) {
+		return;
+	}
+	if (strncasecmp(section, "Buttons.", 8) == 0) {
+		if (button_kind(section + 8) < 0) {
+			warnf(ld, e, "unknown button \"%s\"; use Close, Maximize, "
+				"Minimize, Shade, Menu, Sticky or Above; skipped",
+				section + 8);
+			return;
+		}
+		bool known = false;
+		for (size_t k = 0; k < sizeof(button_keys) /
+				sizeof(button_keys[0]); k++) {
+			known = known || strcasecmp(e->key, button_keys[k]) == 0;
+		}
+		if (!known) {
+			warnf(ld, e, "unknown key \"%s\" in %s; skipped", e->key,
+				e->section);
+		}
+		return;
+	}
+	bool known_section = false, known = false;
+	for (size_t s = 0; s < sizeof(known_keys) / sizeof(known_keys[0]); s++) {
+		if (strcasecmp(section, known_keys[s][0]) != 0) {
+			continue;
+		}
+		known_section = true;
+		for (int k = 1; k < 12 && known_keys[s][k]; k++) {
+			known = known || strcasecmp(e->key, known_keys[s][k]) == 0;
+		}
+	}
+	if (!known_section) {
+		warnf(ld, e, "unknown section \"%s\"; skipped", e->section);
+	} else if (!known) {
+		warnf(ld, e, "unknown key \"%s\" in %s; skipped", e->key,
+			e->section);
+	}
+}
+
 static void warn_unknown(struct loader *ld) {
 	for (size_t i = 0; i < ld->conf->len; i++) {
 		const struct conf_entry *e = &ld->conf->entries[i];
-		/* The bar program will read these; the window manager skips them. */
-		if (strcasecmp(e->section, "Bar") == 0 ||
-				strncasecmp(e->section, "Bar.", 4) == 0) {
+		if (!in_section(e->section, "Variant")) {
+			check_entry(ld, e, e->section);
 			continue;
 		}
-		if (strncasecmp(e->section, "Buttons.", 8) == 0) {
-			if (button_kind(e->section + 8) < 0) {
-				warnf(ld, e, "unknown button \"%s\"; use Close, Maximize, "
-					"Minimize, Shade, Menu, Sticky or Above; skipped",
-					e->section + 8);
-				continue;
-			}
-			bool known = false;
-			for (size_t k = 0; k < sizeof(button_keys) /
-					sizeof(button_keys[0]); k++) {
-				known = known || strcasecmp(e->key, button_keys[k]) == 0;
-			}
-			if (!known) {
-				warnf(ld, e, "unknown key \"%s\" in %s; skipped", e->key,
-					e->section);
-			}
-			continue;
-		}
-		bool known_section = false, known = false;
-		for (size_t s = 0; s < sizeof(known_keys) / sizeof(known_keys[0]); s++) {
-			if (strcasecmp(e->section, known_keys[s][0]) != 0) {
-				continue;
-			}
-			known_section = true;
-			for (int k = 1; k < 12 && known_keys[s][k]; k++) {
-				known = known || strcasecmp(e->key, known_keys[s][k]) == 0;
-			}
-		}
-		if (!known_section) {
-			warnf(ld, e, "unknown section \"%s\"; skipped", e->section);
-		} else if (!known) {
-			warnf(ld, e, "unknown key \"%s\" in %s; skipped", e->key,
-				e->section);
+		const char *name = e->section + 7;
+		name += *name == '.';
+		const char *dot = strchr(name, '.');
+		size_t len = dot ? (size_t)(dot - name) : strlen(name);
+		if (variant_kind(name, len) < 0) {
+			warnf(ld, e, "unknown variant \"%.*s\"; use Urgent, Shaded, "
+				"Maximized, Borderless or Dialog; skipped", (int)len, name);
+		} else if (!dot) {
+			warnf(ld, e, "\"%s\" needs a section, such as Frame, around "
+				"it; skipped", e->key);
+		} else {
+			check_entry(ld, e, dot + 1);
 		}
 	}
 }
@@ -840,23 +906,15 @@ static void widen_resize_zones(struct theme *t) {
 	}
 }
 
-struct theme *theme_load_dir(const char *dir, conf_warn_fn warn, void *data) {
-	char path[4096];
-	snprintf(path, sizeof(path), "%s/theme.conf", dir);
-	struct conf conf;
-	struct loader ld = {.conf = &conf, .dir = dir, .path = path,
-		.warn = warn, .data = data};
-	if (!conf_parse_file(&conf, path, warn, data)) {
-		warnf(&ld, NULL, "can't read the theme; using the built-in theme");
-		return theme_builtin();
-	}
-
+/* A theme from the entries in ld->conf. */
+static struct theme *load_theme(struct loader *ld_) {
+	struct loader ld = *ld_;
 	struct theme *t = calloc(1, sizeof(*t));
 	ld.theme = t;
 	set_builtin_layout(t);
 	t->image_scale = 1;
 	const struct conf_entry *e = find(&ld, "Theme", "Name");
-	t->name = strdup(e ? e->value : dir);
+	t->name = strdup(e ? e->value : ld.dir);
 	if ((e = find(&ld, "Theme", "Format")) && strcmp(e->value, "1") != 0 &&
 			strcmp(e->value, "2") != 0) {
 		warnf(&ld, e, "Theme Format \"%s\" is newer than this "
@@ -872,7 +930,6 @@ struct theme *theme_load_dir(const char *dir, conf_warn_fn warn, void *data) {
 	e = find(&ld, "Popup", "Font");
 	t->popup.font = strdup(e ? e->value : "Sans 11");
 
-	warn_unknown(&ld);
 	load_frame(&ld);
 	/* After the frame, which sets ImageScale and may reset the layout. */
 	get_box(&ld, "Popup", "Padding", &t->popup.padding);
@@ -889,6 +946,110 @@ struct theme *theme_load_dir(const char *dir, conf_warn_fn warn, void *data) {
 			t->image_scale);
 	}
 	widen_resize_zones(t);
+	return t;
+}
+
+/* Whether a Variant block empties section: it has the section's block,
+ * or one around it, with nothing in it at all. "Buttons { Maximize { } }" in a
+ * variant takes the Maximize button away. */
+static bool emptied(const struct conf *c, const char *prefix,
+		const char *section) {
+	size_t n = strlen(prefix);
+	for (size_t i = 0; i < c->nsections; i++) {
+		const char *path = c->sections[i];
+		if (strncasecmp(path, prefix, n) != 0 || path[n] != '.' ||
+				!in_section(section, path + n + 1)) {
+			continue;
+		}
+		/* Empty: no entries and no blocks inside it. */
+		bool empty = true;
+		for (size_t k = 0; k < c->len && empty; k++) {
+			empty = !in_section(c->entries[k].section, path);
+		}
+		for (size_t k = 0; k < c->nsections && empty; k++) {
+			empty = strcasecmp(c->sections[k], path) == 0 ||
+				!in_section(c->sections[k], path);
+		}
+		if (empty) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool copy_entry(struct conf *to, const struct conf_entry *e,
+		const char *section) {
+	struct conf_entry *grown = realloc(to->entries,
+		(to->len + 1) * sizeof(*grown));
+	if (grown == NULL) {
+		return false;
+	}
+	to->entries = grown;
+	struct conf_entry *c = &grown[to->len];
+	*c = *e; /* file stays owned by the main conf */
+	c->section = strdup(section);
+	c->key = strdup(e->key);
+	c->value = strdup(e->value);
+	if (!c->section || !c->key || !c->value) {
+		free(c->section);
+		free(c->key);
+		free(c->value);
+		return false;
+	}
+	to->len++;
+	return true;
+}
+
+/* The main theme's entries, less any the variant empties, then the
+ * variant's own with "Variant.Name." taken off, so they win. Returns the
+ * count of main entries in *nmain. */
+static void variant_conf(const struct conf *c, const char *prefix,
+		struct conf *out, size_t *nmain) {
+	conf_init(out);
+	for (size_t i = 0; i < c->len; i++) {
+		const struct conf_entry *e = &c->entries[i];
+		if (!in_section(e->section, "Variant") &&
+				!emptied(c, prefix, e->section)) {
+			copy_entry(out, e, e->section);
+		}
+	}
+	*nmain = out->len;
+	size_t n = strlen(prefix);
+	for (size_t i = 0; i < c->len; i++) {
+		const struct conf_entry *e = &c->entries[i];
+		if (strncasecmp(e->section, prefix, n) == 0 && e->section[n] == '.') {
+			copy_entry(out, e, e->section + n + 1);
+		}
+	}
+}
+
+struct theme *theme_load_dir(const char *dir, conf_warn_fn warn, void *data) {
+	char path[4096];
+	snprintf(path, sizeof(path), "%s/theme.conf", dir);
+	struct conf conf;
+	struct loader ld = {.conf = &conf, .dir = dir, .path = path,
+		.warn = warn, .data = data};
+	if (!conf_parse_file(&conf, path, warn, data)) {
+		warnf(&ld, NULL, "can't read the theme; using the built-in theme");
+		return theme_builtin();
+	}
+	warn_unknown(&ld);
+	struct theme *t = load_theme(&ld);
+	for (int v = 0; v < THEME_VARIANTS; v++) {
+		char prefix[64];
+		snprintf(prefix, sizeof(prefix), "Variant.%s", variant_names[v]);
+		if (!conf_has_section(&conf, prefix)) {
+			continue;
+		}
+		struct conf vc;
+		size_t nmain;
+		variant_conf(&conf, prefix, &vc, &nmain);
+		struct loader vl = ld;
+		vl.conf = &vc;
+		vl.quiet_below = nmain; /* 0: warn about everything */
+		t->variants[v] = load_theme(&vl);
+		conf_finish(&vc);
+	}
 	conf_finish(&conf);
 	return t;
 }

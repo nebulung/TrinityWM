@@ -60,13 +60,16 @@ struct frame_button {
 struct frame {
 	struct view *view;                /* the tab shown */
 	struct wl_list views;             /* every tab, in order */
-	const struct theme *theme;
+	const struct theme *base;         /* the theme, for every frame */
+	const struct theme *theme;        /* the look drawn: base, or one of
+	                                   * its variants */
 	struct wlr_scene_tree *tree;      /* node.data points back to the frame */
 	struct wlr_scene_buffer *image;   /* the drawn frame, behind the view */
 	struct frame_button buttons[THEME_BUTTON_KINDS];
 	bool decorated, focused;
 	bool tagged;                      /* new windows join this frame */
 	bool attention;                   /* the window wants attention */
+	bool dialog;                      /* the shown tab is a dialog */
 
 	/* The window's state. The frame draws shaded and fullscreen; the rest
 	 * is kept here for the window manager and for toggled buttons. */
@@ -95,6 +98,11 @@ void frame_destroy(struct frame *frame);
 
 /* Draw the frame with another theme, such as after a reload. */
 void frame_set_theme(struct frame *frame, const struct theme *theme);
+
+/* Switch to the theme's variant for the frame's state (Urgent, Shaded,
+ * Maximized, Dialog), if it has one. Shading and attention do this
+ * themselves; call it after changing maximized or dialog. */
+void frame_update_variant(struct frame *frame);
 
 /* The border around the view: the theme's, or zero when undecorated or
  * fullscreen. */

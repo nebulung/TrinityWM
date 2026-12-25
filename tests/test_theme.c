@@ -311,6 +311,45 @@ static void test_buttons(void) {
 	unlink(path);
 }
 
+static void test_variants(void) {
+	fresh_copy();
+	write_conf(
+		"Frame { Focused = \"frame-focused.png\" Border = \"4 30 4 4\" }\n"
+		"Title { Focused = \"#ffffff\" }\n"
+		"Buttons { Close { Normal = \"close-normal.png\" }\n"
+		"          Maximize { Normal = \"close-normal.png\" } }\n"
+		"Variant Dialog { Buttons { Maximize { } } }\n"
+		"Variant Maximized { Frame { Border = \"0 30 0 0\" } }\n"
+		"Variant Urgent { Title { Focused = \"#ff0000\" Wibble = \"1\" } }\n"
+		"Variant Sideways { Frame { Border = \"1\" } }\n"
+		"Variant Shaded { Nope = \"1\" }\n");
+	struct theme *t = load(tmp);
+	CHECK(warnings == 3); /* Wibble, Sideways, Nope */
+	const struct theme *d = t->variants[THEME_VARIANT_DIALOG];
+	const struct theme *m = t->variants[THEME_VARIANT_MAXIMIZED];
+	const struct theme *u = t->variants[THEME_VARIANT_URGENT];
+	CHECK(d && m && u);
+	CHECK(t->variants[THEME_VARIANT_SHADED] != NULL); /* only a bad key */
+	CHECK(!t->variants[THEME_VARIANT_BORDERLESS]);
+	if (d && m && u) {
+		CHECK(t->buttons[THEME_BUTTON_MAXIMIZE].shown);
+		CHECK(!d->buttons[THEME_BUTTON_MAXIMIZE].shown);
+		CHECK(d->buttons[THEME_BUTTON_CLOSE].shown);
+		CHECK(t->border.left == 4 && m->border.left == 0 &&
+			m->border.top == 30);
+		CHECK(m->buttons[THEME_BUTTON_MAXIMIZE].shown);
+		CHECK(u->title.focused.r > 0.9 && u->title.focused.g < 0.1);
+		CHECK(t->title.focused.g > 0.9);
+		unsigned both = 1u << THEME_VARIANT_URGENT |
+			1u << THEME_VARIANT_DIALOG;
+		CHECK(theme_pick(t, both) == u);
+		CHECK(theme_pick(t, 1u << THEME_VARIANT_DIALOG) == d);
+		CHECK(theme_pick(t, 1u << THEME_VARIANT_BORDERLESS) == t);
+		CHECK(theme_pick(t, 0) == t);
+	}
+	theme_destroy(t);
+}
+
 int main(int argc, char *argv[]) {
 	if (argc < 2) {
 		fprintf(stderr, "usage: test_theme SMOKE_DIR\n");
@@ -331,6 +370,7 @@ int main(int argc, char *argv[]) {
 	test_popup();
 	test_search();
 	test_buttons();
+	test_variants();
 	for (int i = 0; files[i]; i++) {
 		char path[512];
 		snprintf(path, sizeof(path), "%s/%s", tmp, files[i]);

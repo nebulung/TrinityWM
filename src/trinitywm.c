@@ -254,6 +254,17 @@ struct trinitywm_keyboard {
 
 /* Show a tab in its frame. The frame's size and state are the window's:
  * the tab is asked to take them, now that it is seen. */
+/* Tell the frame whether its shown tab is a dialog, for the theme's
+ * Dialog variant. */
+static void frame_set_dialog(struct view *view) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	struct frame *f = view->frame;
+	if (f->view == view && f->dialog != (xv->xdg_toplevel->parent != NULL)) {
+		f->dialog = !f->dialog;
+		frame_update_variant(f);
+	}
+}
+
 static void show_tab(struct view *view) {
 	struct frame *f = view->frame;
 	struct view *old = f->view;
@@ -263,6 +274,7 @@ static void show_tab(struct view *view) {
 	int width, height, w, h;
 	old->impl->get_target_size(old, &width, &height);
 	frame_show_view(f, view);
+	frame_set_dialog(view);
 	view->impl->set_maximized(view, f->maximized & FRAME_MAX_HORIZONTAL,
 		f->maximized & FRAME_MAX_VERTICAL);
 	view->impl->set_fullscreen(view, f->fullscreen);
@@ -714,6 +726,7 @@ static void view_maximize(struct view *view, unsigned ways) {
 	f->maximized = ways;
 	view->impl->set_maximized(view, ways & FRAME_MAX_HORIZONTAL,
 		ways & FRAME_MAX_VERTICAL);
+	frame_update_variant(f);
 	frame_update_buttons(f);
 	if (!f->fullscreen) {
 		apply_geometry(view);
@@ -1109,7 +1122,7 @@ static void detach_to(struct view *view, struct wlr_box o) {
 	struct trinitywm_server *server = view->server;
 	struct frame *from = view->frame;
 	struct frame *f = frame_create(server->layers[from->layer], NULL,
-		from->theme);
+		from->base);
 	f->layer = from->layer;
 	frame_set_scale(f, from->scale);
 	take_tab_out(view);
@@ -2149,6 +2162,7 @@ static void cancel_grab(struct trinitywm_server *server) {
 			view->impl->set_maximized(view,
 				f->maximized & FRAME_MAX_HORIZONTAL,
 				f->maximized & FRAME_MAX_VERTICAL);
+			frame_update_variant(f);
 			frame_update_buttons(f);
 		}
 		frame_set_position(f, server->grab_orig.x, server->grab_orig.y);
@@ -3362,6 +3376,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	view->frame->iconified = false;
 	wlr_scene_node_set_enabled(&view->frame->tree->node, true);
 	frame_set_scale(view->frame, frame_scale(server));
+	frame_set_dialog(view);
 	frame_update(view->frame);
 	place_new_view(view, &rp);
 	/* States the app asked for before it was shown. */
@@ -3431,7 +3446,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 		/* Out of the tabs, into a hidden frame of its own until it is
 		 * shown again. */
 		struct frame *own = frame_create(server->layers[FRAME_LAYER_NORMAL],
-			NULL, f->theme);
+			NULL, f->base);
 		take_tab_out(view);
 		frame_add_view(own, view, NULL);
 	} else if (server->tagged == f) {

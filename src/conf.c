@@ -269,6 +269,17 @@ static bool open_section(struct parser *p, const char *name, size_t len) {
 	p->path[cur + len] = '\0';
 	p->block[p->depth] = ++p->out->nblocks;
 	p->depth++;
+	if (p->define_depth == 0 && strcmp(name, "@define") != 0) {
+		char **grown = grow(p->out->sections, p->out->nsections,
+			sizeof(*grown));
+		if (grown != NULL) {
+			p->out->sections = grown;
+			char *copy = strdup(p->path);
+			if (copy != NULL) {
+				grown[p->out->nsections++] = copy;
+			}
+		}
+	}
 	return true;
 }
 
@@ -551,6 +562,33 @@ static void parse_line(struct parser *p, const char *s) {
 			s++;
 			continue;
 		}
+		/* "Variant Dialog {" is short for "Variant { Dialog {". */
+		if (!quoted && name_len == 7 && strncasecmp(name, "Variant", 7) == 0 &&
+				is_name_char(s)) {
+			const char *vname = s;
+			while (is_name_char(s)) {
+				s++;
+			}
+			size_t vlen = s - vname;
+			s = skip_space(s);
+			if (*s != '{') {
+				warnf(p, "expected '{' after Variant and a name; rest of line "
+					"skipped", NULL);
+				return;
+			}
+			char both[MAX_PATH];
+			int n = snprintf(both, sizeof(both), "Variant.%.*s", (int)vlen,
+				vname);
+			if (memchr(vname, '.', vlen) || n < 0 ||
+					(size_t)n >= sizeof(both)) {
+				warnf(p, "bad Variant name; it is ignored", NULL);
+				p->skip_depth++;
+			} else {
+				open_section(p, both, (size_t)n);
+			}
+			s++;
+			continue;
+		}
 		if (*s == '{') {
 			if (!quoted && name[0] == '$') {
 				warnf(p, "a section name can't start with $; it is ignored",
@@ -696,8 +734,21 @@ static void free_entries(struct conf_entry *entries, size_t len) {
 	free(entries);
 }
 
+bool conf_has_section(const struct conf *conf, const char *path) {
+	for (size_t i = 0; i < conf->nsections; i++) {
+		if (strcasecmp(conf->sections[i], path) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void conf_finish(struct conf *conf) {
 	free_entries(conf->entries, conf->len);
+	for (size_t i = 0; i < conf->nsections; i++) {
+		free(conf->sections[i]);
+	}
+	free(conf->sections);
 	for (size_t i = 0; i < conf->nfiles; i++) {
 		free(conf->files[i]);
 	}

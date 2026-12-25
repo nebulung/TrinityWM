@@ -297,6 +297,22 @@ static void test_real_file(const char *path, const char *section,
 	conf_finish(&c);
 }
 
+static void test_variant(void) {
+	struct conf c;
+	parse(&c,
+		"Variant Dialog { Buttons { Maximize { } } Frame { Border = \"1\" } }\n"
+		"Variant { Shaded { Frame { Border = \"2\" } } }\n"
+		"Variant Bad.Name { Frame { Border = \"3\" } }\n");
+	CHECK(warnings == 1);
+	CHECK(eq(conf_get(&c, "Variant.Dialog.Frame", "Border"), "1"));
+	CHECK(eq(conf_get(&c, "Variant.Shaded.Frame", "Border"), "2"));
+	CHECK(conf_has_section(&c, "variant.dialog.buttons.maximize"));
+	CHECK(conf_has_section(&c, "Variant.Dialog"));
+	CHECK(!conf_has_section(&c, "Variant.Maximized"));
+	CHECK(c.len == 2);
+	conf_finish(&c);
+}
+
 static void test_quoted_names(void) {
 	struct conf c;
 	parse(&c,
@@ -328,6 +344,7 @@ int main(int argc, char **argv) {
 	test_templates();
 	test_include_and_layers();
 	test_quoted_names();
+	test_variant();
 	if (argc == 3) {
 		test_real_file(argv[1], "General", "NestedModifier", "Ctrl+Alt");
 		test_real_file(argv[2], "Buttons.Close", "Size", "16 16");

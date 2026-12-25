@@ -54,6 +54,8 @@ struct conf {
 	struct conf_entry *entries; /* in file order */
 	size_t len;
 	unsigned nblocks; /* sections opened so far */
+	char **sections;  /* the path of each section opened, even if empty */
+	size_t nsections;
 	/* Private to conf.c. */
 	char **files;
 	size_t nfiles;
@@ -87,6 +89,10 @@ bool conf_parse_file(struct conf *out, const char *path,
 /* The value of the last matching entry, or NULL. Names ignore case. */
 const char *conf_get(const struct conf *conf, const char *section,
 	const char *key);
+
+/* Whether a section with this path was opened, even with nothing in it.
+ * Names ignore case. */
+bool conf_has_section(const struct conf *conf, const char *path);
 
 /* A variable's value, or NULL. Names ignore case. */
 const char *conf_var(const struct conf *conf, const char *name);

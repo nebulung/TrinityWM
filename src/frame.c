@@ -470,7 +470,7 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 		const struct theme *theme) {
 	struct frame *frame = calloc(1, sizeof(*frame));
 	frame->view = view;
-	frame->theme = theme;
+	frame->base = frame->theme = theme;
 	frame->scale = 1;
 	frame->layer = FRAME_LAYER_NORMAL;
 	wl_list_init(&frame->views);
@@ -545,7 +545,10 @@ void frame_update_decorated(struct frame *frame) {
 	}
 }
 
-void frame_set_theme(struct frame *frame, const struct theme *theme) {
+static void use_theme(struct frame *frame, const struct theme *theme) {
+	if (theme == frame->theme) {
+		return;
+	}
 	/* Keep the window itself where it is, as the border may change. */
 	struct theme_box old = frame_border(frame);
 	destroy_buttons(frame);
@@ -557,6 +560,22 @@ void frame_set_theme(struct frame *frame, const struct theme *theme) {
 		frame->tree->node.y + old.top - b.top);
 	frame->drawn_width = 0; /* force a redraw */
 	frame_update(frame);
+}
+
+static unsigned variant_kinds(const struct frame *frame) {
+	return (frame->attention ? 1u << THEME_VARIANT_URGENT : 0) |
+		(frame->shaded ? 1u << THEME_VARIANT_SHADED : 0) |
+		(frame->maximized ? 1u << THEME_VARIANT_MAXIMIZED : 0) |
+		(frame->dialog ? 1u << THEME_VARIANT_DIALOG : 0);
+}
+
+void frame_update_variant(struct frame *frame) {
+	use_theme(frame, theme_pick(frame->base, variant_kinds(frame)));
+}
+
+void frame_set_theme(struct frame *frame, const struct theme *theme) {
+	frame->base = theme;
+	frame_update_variant(frame);
 }
 
 void frame_destroy(struct frame *frame) {
@@ -609,7 +628,11 @@ void frame_set_focused(struct frame *frame, bool focused) {
 }
 
 void frame_set_attention(struct frame *frame, bool attention) {
+	if (attention == frame->attention) {
+		return;
+	}
 	frame->attention = attention;
+	frame_update_variant(frame);
 	redraw(frame);
 }
 
@@ -624,6 +647,7 @@ void frame_set_scale(struct frame *frame, double scale) {
 
 void frame_set_shaded(struct frame *frame, bool shaded) {
 	frame->shaded = shaded;
+	frame_update_variant(frame);
 	frame_update(frame);
 }
 
