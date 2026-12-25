@@ -10,13 +10,17 @@ The design for milestone one is approved. This repo (github.com/nebulung/Trinity
 laptop clone is `~/Projects/TrinityWM` on Mint 22.3, X11 session. Commit 1
 below is done.
 Mint offers `libwlroots-dev` 0.17.1, so wlroots is not built from source.
-Commit 2 (tinywl-shaped compositor, Meson, input log) is done and runs
-nested with foot. Build deps are installed. The Mod-key test is done (see
-Decided). Commits 3 to 5 are done: the parser is `src/conf.c`, and
-`src/settings.c` turns trinitywm.conf into shortcuts, Mod+drag and the
-terminal; both are tested by `meson test -C build`. Nested, Mod is
-NestedModifier (Ctrl+Alt), and Ctrl+Alt+drag works under Cinnamon. Try
-another settings file with `-c FILE`. Next: commit 6. tinywl at tag 0.17.1 is MIT (the wlroots LICENSE; tinywl.c has no header of
+Commits 2 to 12 are done: milestone one is built and passes the brief's
+"Done when" list when run nested (checked 2026-12-25). Code map:
+`src/trinitywm.c` (window management, input, xdg-shell, decoration
+protocols), `src/view.h` (the window interface; XWayland would be a second
+implementation), `src/frame.c` (the frame object: drawing, hit testing,
+Close button), `src/theme.c` (theme.conf loader and the plain built-in
+theme), `src/settings.c` and `src/conf.c`. `meson test -C build` runs the
+conf, settings and theme tests. Nested, Mod is NestedModifier (Ctrl+Alt).
+Next: the user is making a new, cleaner theme to replace Reliquary as the
+example; then the TTY smoke test (agree quit/recovery steps first).
+tinywl at tag 0.17.1 is MIT (the wlroots LICENSE; tinywl.c has no header of
 its own), so keep that notice when deriving from it.
 
 | File | What it is | Status |
@@ -24,7 +28,7 @@ its own), so keep that notice when deriving from it.
 | `TrinityWM.md` | The brief | The user's own; don't change it unasked |
 | `CLAUDE.md` | Working rules: keep chats short | Applies on the laptop too |
 | `config/trinitywm.conf` | The settings format, with the defaults | Approved |
-| `themes/reliquary/theme.conf` | The theme format, and the example theme | Approved |
+| `themes/reliquary/theme.conf` | The theme format, and the example theme | Format approved; the user is replacing the look |
 | `themes/reliquary/make-art.py` | Draws the theme's six PNGs (needs Pillow) | Works; matches the preview |
 | `theme-preview/index.html` | Preview of three looks and the bar; open in a browser | Reference only |
 | `Emerald Theme/` | "A New Hope" by jurialmunkey, for inspiration | Never commit or bundle: no licence found |

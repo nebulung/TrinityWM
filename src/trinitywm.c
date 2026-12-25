@@ -1666,6 +1666,12 @@ int main(int argc, char *argv[]) {
 	wl_display_destroy_clients(server.wl_display);
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);
+	wlr_cursor_destroy(server.cursor);
+	/* The backend takes its outputs with it, so it goes before the
+	 * allocator and renderer they draw with. */
+	wlr_backend_destroy(server.backend);
+	wlr_allocator_destroy(server.allocator);
+	wlr_renderer_destroy(server.renderer);
 	wlr_output_layout_destroy(server.output_layout);
 	wl_display_destroy(server.wl_display);
 	settings_finish(&server.settings);

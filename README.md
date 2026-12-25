@@ -12,15 +12,83 @@ Built on wlroots, GPL-2.0-or-later. PekWM, Emerald and Openbox source may
 be studied and adapted under their GPL-2.0 licences, with credit. See
 `TrinityWM.md` (the brief) and `HANDOFF.md` (current state).
 
+## What works (milestone one)
+
+- Runs nested in a window inside an X11 or Wayland desktop.
+- Open, move, resize, focus, raise and close windows. Apps' size limits are
+  respected.
+- Server-side frames through xdg-decoration and KDE's older
+  server-decoration protocol. An app that draws its own titlebar gets no
+  frame from TrinityWM, so it never has two.
+- Frames are PNG pictures with real transparency, cut nine-slice style so
+  corners never stretch, with separate focused and unfocused looks.
+- Title text in the theme's font, shortened with "..." and updated live.
+- Clicks follow the artwork: faint or clear parts of a frame let clicks
+  through to the window below. The titlebar, the Close button and the
+  resize zones always catch them.
+- The Close button lights up on hover and shows pressed while held.
+  Releasing outside it cancels.
+- Shortcuts, Mod+drag, the terminal and the theme are set in
+  `~/.config/trinitywm/trinitywm.conf` (see `config/trinitywm.conf`).
+- Themes are folders with a `theme.conf` and PNGs. A missing or broken
+  file logs a warning and falls back; it never crashes TrinityWM.
+
+## Dependencies
+
+Linux Mint 22 / Ubuntu 24.04, with wlroots 0.17.1 from the distribution:
+
+    sudo apt install meson ninja-build pkg-config libwlroots-dev \
+        libwayland-dev wayland-protocols libxkbcommon-dev \
+        libcairo2-dev libpango1.0-dev libdrm-dev
+
+Tested with wlroots 0.17.1, Cairo 1.18.0, Pango 1.52.1 and Meson 1.3.2.
+TrinityWM needs wlroots 0.17 exactly: the wlroots API changes between
+releases.
+
+To run it you also want a Wayland terminal. `foot` is the default:
+
+    sudo apt install foot
+
+Redrawing the example theme's pictures needs Pillow (`python3-pil`).
+
 ## Build and run nested
 
     meson setup build
     ninja -C build
+    meson test -C build
     ./build/trinitywm -s foot
 
-Inside an X11 or Wayland session this opens in a window. Alt+Esc quits.
-Lines starting with `input:` log each key and button press with the
-modifiers held. Set `TRINITYWM_DEBUG=1` for wlroots' debug log.
+Inside an X11 or Wayland session this opens in a window. Click into it
+first. Run it from its own terminal rather than an editor's.
+
+Nested, Mod is Ctrl+Alt, because Cinnamon takes Alt+drag and Super:
+
+| Keys | Does |
+|---|---|
+| Mod+Return | open a terminal |
+| Mod+Q | close the focused window |
+| Mod+Shift+E | quit TrinityWM |
+| Mod+left-drag | move a window |
+| Mod+right-drag | resize a window from the nearest corner |
+
+Or drag a window by its titlebar, resize it from its edges, and close it
+with its Close button. Closing the nested window also quits.
+
+Options: `-c FILE` reads another settings file, `-s COMMAND` runs a
+command at startup. Set `TRINITYWM_DEBUG=1` for wlroots' debug log.
+
+`ninja -C build install` installs the program and the Reliquary theme
+under the Meson prefix (`/usr/local` by default).
+
+## Themes
+
+TrinityWM looks for the theme named in the settings (`Theme = "..."`) in
+`~/.config/trinitywm/themes/<name>/`, then in this source tree's `themes/`
+folder, then in the installed themes. `themes/reliquary/theme.conf`
+explains every key. Copy that folder, rename it, change its pictures or
+numbers, and restart TrinityWM to see the change.
+
+Reliquary's pictures are drawn by `themes/reliquary/make-art.py`.
 
 ## Credits
 
