@@ -34,7 +34,7 @@ allows "or later", keeping their notices and marking changes. See
 - Themes are folders with a `theme.conf` and PNGs. A missing or broken
   file logs a warning and falls back; it never crashes TrinityWM.
 
-Milestone two, in progress:
+Milestone two:
 - Config files gain `//` and `/* */` comments, `$variables`, `INCLUDE`,
   and `Define`/`@name` templates. The system `trinitywm.conf` is read
   first, so your own file holds only your changes.
@@ -43,6 +43,18 @@ Milestone two, in progress:
   `trinitywm-ctl reload`. A file with a mistake changes nothing.
 - `trinitywm-ctl` runs actions, lists windows and reloads:
   `trinitywm-ctl action "Close"`, `trinitywm-ctl windows`.
+
+Milestone three, in progress:
+- Keys written the Openbox way (`W-S-a`), as `Mod+Shift+A`, or PekWM's
+  `"Mod4 Shift a"`.
+- Key chains such as `C-x` then `b`, nested without limit. A chroot chain
+  is a mode that stays until you leave it. After a second, a themeable
+  popup shows the keys typed so far.
+- Mouse bindings by context (Titlebar, Client, Frame, Root, each edge,
+  corner and button) and event (Press, Release, Click, DoubleClick, Drag,
+  Enter, Leave). Unbound corners fall back to edges, buttons to the
+  titlebar. Focus follows the mouse with `Frame { Enter { Any = "Focus" } }`.
+- `If` and `ForEach` in action lists, for run-or-raise and the like.
 
 ## Dependencies
 

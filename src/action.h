@@ -6,6 +6,16 @@
  * to the action. Names follow Openbox where Openbox has the action, and
  * ignore case. "None" or "" is an empty list, which switches a binding off.
  *
+ * If and ForEach choose actions by what a window is like:
+ *   If app_id=firefox { Focus; Raise } Else { Execute firefox }
+ *   ForEach !focused { Lower }
+ *   ForEach { If app_id=foot { Focus; Stop } }; Terminal
+ * Conditions are separated by spaces and must all hold; ! turns one round.
+ * focused and decorated are yes or no; app_id= and title= take a pattern
+ * with * and ?, capitals ignored, quoted if it holds spaces. ForEach runs
+ * its { } on every window that meets its conditions, and Else on the rest.
+ * Stop ends the whole list, ForEach included.
+ *
  * Each action says where it may be used. The parser refuses an action in the
  * wrong place, or one that is planned but not built yet, with a message
  * that says why. Knows nothing about wlroots, so it can be tested alone.
@@ -28,6 +38,28 @@ enum action_type {
 	ACTION_RECONFIGURE, /* reload settings and theme */
 	ACTION_EXIT,
 	ACTION_BREAKCHROOT, /* leave the key chain mode you are in */
+	ACTION_IF,
+	ACTION_FOREACH,
+	ACTION_STOP,
+};
+
+enum action_query_type {
+	QUERY_FOCUSED,
+	QUERY_DECORATED,
+	QUERY_APP_ID,
+	QUERY_TITLE,
+};
+
+struct action_query {
+	enum action_query_type type;
+	bool negate;
+	char *pattern; /* app_id and title */
+};
+
+/* What If and ForEach test a window by. */
+struct action_window {
+	bool focused, decorated;
+	const char *app_id, *title; /* may be NULL */
 };
 
 /* Where an action list is used. */
@@ -38,9 +70,15 @@ enum action_where {
 	ACTION_IN_CTL   = 1u << 3,
 };
 
+struct action_list;
+
 struct action {
 	enum action_type type;
 	char *arg; /* NULL when the action takes none */
+	/* If and ForEach: */
+	struct action_query *queries;
+	size_t nqueries;
+	struct action_list *then, *otherwise; /* never NULL for these two */
 };
 
 struct action_list {
@@ -58,6 +96,10 @@ void action_list_finish(struct action_list *list);
 
 /* A deep copy. */
 void action_list_copy(struct action_list *dst, const struct action_list *src);
+
+/* Whether w meets every condition of an If or ForEach. NULL, for no
+ * window, meets none, but !condition holds for it. */
+bool action_test(const struct action *action, const struct action_window *w);
 
 /* The action's name as written in a config file. */
 const char *action_name(enum action_type type);

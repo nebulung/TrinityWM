@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE /* FNM_CASEFOLD */
 #include "action.h"
 
 #include <ctype.h>
+#include <fnmatch.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +35,9 @@ static const struct {
 	{"Reconfigure", ACTION_RECONFIGURE, ARG_NONE,    IN_ALL},
 	{"Exit",        ACTION_EXIT,        ARG_NONE,    IN_ALL},
 	{"BreakChroot", ACTION_BREAKCHROOT, ARG_NONE,    IN_ALL},
+	{"If",          ACTION_IF,          ARG_NONE,    IN_ALL},
+	{"ForEach",     ACTION_FOREACH,     ARG_NONE,    IN_ALL},
+	{"Stop",        ACTION_STOP,        ARG_NONE,    IN_ALL},
 };
 
 /* Other spellings: PekWM's, and the names TrinityWM used before. */
@@ -49,7 +54,7 @@ static const char *const planned[] = {
 	/* Openbox */
 	"ShowMenu", "NextWindow", "PreviousWindow", "DirectionalCycleWindows",
 	"DirectionalTargetWindow", "GoToDesktop", "SendToDesktop", "AddDesktop",
-	"RemoveDesktop", "ToggleShowDesktop", "Debug", "If", "ForEach", "Stop",
+	"RemoveDesktop", "ToggleShowDesktop", "Debug",
 	"Unfocus", "FocusToBottom", "RaiseLower", "ShadeLower", "UnshadeRaise",
 	"Kill", "Iconify", "Shade", "Unshade", "ToggleShade", "Decorate",
 	"Undecorate", "ToggleDecorations", "ToggleFullscreen",
@@ -84,44 +89,145 @@ const char *action_name(enum action_type type) {
 	return "?";
 }
 
+static void action_finish(struct action *a) {
+	free(a->arg);
+	for (size_t i = 0; i < a->nqueries; i++) {
+		free(a->queries[i].pattern);
+	}
+	free(a->queries);
+	if (a->then) {
+		action_list_finish(a->then);
+		free(a->then);
+	}
+	if (a->otherwise) {
+		action_list_finish(a->otherwise);
+		free(a->otherwise);
+	}
+}
+
 void action_list_finish(struct action_list *list) {
 	for (size_t i = 0; i < list->len; i++) {
-		free(list->v[i].arg);
+		action_finish(&list->v[i]);
 	}
 	free(list->v);
 	list->v = NULL;
 	list->len = 0;
 }
 
-static bool push(struct action_list *list, enum action_type type,
-		const char *arg, size_t arg_len) {
+static void *xcalloc(size_t n, size_t size) {
+	void *p = calloc(n ? n : 1, size);
+	if (p == NULL) {
+		abort();
+	}
+	return p;
+}
+
+static char *xstrndup(const char *s, size_t len) {
+	char *copy = strndup(s, len);
+	if (copy == NULL) {
+		abort();
+	}
+	return copy;
+}
+
+/* Add a to the list, which then owns what a points to. */
+static void push(struct action_list *list, struct action a) {
 	struct action *v = realloc(list->v, (list->len + 1) * sizeof(*v));
 	if (v == NULL) {
-		return false;
+		abort();
 	}
 	list->v = v;
-	char *copy = NULL;
-	if (arg != NULL) {
-		copy = strndup(arg, arg_len);
-		if (copy == NULL) {
-			return false;
-		}
+	v[list->len++] = a;
+}
+
+static void copy_action(struct action *dst, const struct action *src) {
+	*dst = (struct action){ .type = src->type };
+	if (src->arg) {
+		dst->arg = xstrndup(src->arg, strlen(src->arg));
 	}
-	v[list->len++] = (struct action){type, copy};
-	return true;
+	if (src->then) {
+		dst->nqueries = src->nqueries;
+		dst->queries = xcalloc(src->nqueries, sizeof(*dst->queries));
+		for (size_t i = 0; i < src->nqueries; i++) {
+			dst->queries[i] = src->queries[i];
+			if (src->queries[i].pattern) {
+				dst->queries[i].pattern = xstrndup(src->queries[i].pattern,
+					strlen(src->queries[i].pattern));
+			}
+		}
+		dst->then = xcalloc(1, sizeof(*dst->then));
+		dst->otherwise = xcalloc(1, sizeof(*dst->otherwise));
+		action_list_copy(dst->then, src->then);
+		action_list_copy(dst->otherwise, src->otherwise);
+	}
 }
 
 void action_list_copy(struct action_list *dst, const struct action_list *src) {
 	*dst = (struct action_list){0};
 	for (size_t i = 0; i < src->len; i++) {
-		const char *arg = src->v[i].arg;
-		push(dst, src->v[i].type, arg, arg ? strlen(arg) : 0);
+		struct action a;
+		copy_action(&a, &src->v[i]);
+		push(dst, a);
 	}
 }
 
-/* Parse one action, from s to end, both already trimmed. */
-static bool parse_one(struct action_list *out, const char *s, const char *end,
-		enum action_where where, char *err, size_t err_size) {
+/* ---- Parsing ---------------------------------------------------------- */
+
+struct parse {
+	const char *s;       /* where reading has got to */
+	enum action_where where;
+	char *err;
+	size_t err_size;
+	int depth;           /* braces open */
+};
+
+#define MAX_NESTING 16
+
+__attribute__((format(printf, 2, 3)))
+static bool fail(struct parse *p, const char *fmt, ...) {
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(p->err, p->err_size, fmt, ap);
+	va_end(ap);
+	return false;
+}
+
+static void skip_space(struct parse *p) {
+	while (isspace((unsigned char)*p->s)) {
+		p->s++;
+	}
+}
+
+/* The end of a plain action: a ; outside quotes, or inside braces the }
+ * that closes them. Braces the action opens itself, such as in a shell
+ * command, must close again first. NULL if a quote isn't closed. */
+static const char *action_end(const struct parse *p) {
+	const char *end = p->s;
+	char quote = 0;
+	int braces = 0;
+	for (; *end; end++) {
+		if (quote) {
+			if (*end == '\\' && end[1]) {
+				end++;
+			} else if (*end == quote) {
+				quote = 0;
+			}
+		} else if (*end == '"' || *end == '\'') {
+			quote = *end;
+		} else if (*end == ';') {
+			break;
+		} else if (*end == '{') {
+			braces++;
+		} else if (*end == '}' && p->depth > 0 && braces-- == 0) {
+			break;
+		}
+	}
+	return quote ? NULL : end;
+}
+
+/* One plain action, from p->s to end, both already trimmed. */
+static bool parse_plain(struct parse *p, struct action_list *out,
+		const char *s, const char *end) {
 	const char *name_end = s;
 	while (name_end < end && !isspace((unsigned char)*name_end)) {
 		name_end++;
@@ -147,96 +253,340 @@ static bool parse_one(struct action_list *out, const char *s, const char *end,
 		if (strcasecmp(name, actions[i].name) != 0) {
 			continue;
 		}
-		if (!(actions[i].where & where)) {
-			snprintf(err, err_size, "%s can't be used in %s",
-				actions[i].name, where_name(where));
-			return false;
+		if (!(actions[i].where & p->where)) {
+			return fail(p, "%s can't be used in %s", actions[i].name,
+				where_name(p->where));
 		}
 		if (actions[i].arg == ARG_NONE) {
 			if (arg < end) {
-				snprintf(err, err_size, "%s takes nothing after it",
-					actions[i].name);
-				return false;
+				return fail(p, "%s takes nothing after it", actions[i].name);
 			}
-			return push(out, actions[i].type, NULL, 0);
+			push(out, (struct action){ .type = actions[i].type });
+			return true;
 		}
 		if (arg == end) {
-			snprintf(err, err_size, "%s needs a command after it",
-				actions[i].name);
-			return false;
+			return fail(p, "%s needs a command after it", actions[i].name);
 		}
-		return push(out, actions[i].type, arg, end - arg);
+		push(out, (struct action){ .type = actions[i].type,
+			.arg = xstrndup(arg, end - arg) });
+		return true;
 	}
 	for (size_t i = 0; i < sizeof(planned) / sizeof(planned[0]); i++) {
 		if (strcasecmp(name, planned[i]) == 0) {
-			snprintf(err, err_size, "%s isn't built yet", planned[i]);
-			return false;
+			return fail(p, "%s isn't built yet", planned[i]);
 		}
 	}
-	snprintf(err, err_size, "unknown action \"%s\"", given);
-	return false;
+	return fail(p, "unknown action \"%s\"", given);
+}
+
+static const struct {
+	const char *name;
+	enum action_query_type type;
+	bool pattern;
+} queries[] = {
+	{"focused", QUERY_FOCUSED, false},
+	{"decorated", QUERY_DECORATED, false},
+	{"app_id", QUERY_APP_ID, true},
+	{"title", QUERY_TITLE, true},
+};
+
+static const char *const planned_queries[] = {
+	"maximized", "maximizedhorizontal", "maximizedvertical", "iconified",
+	"shaded", "urgent", "omnipresent", "desktop", "activedesktop",
+	"monitor", "type", "role", "class", "name",
+};
+
+/* One condition, such as !focused or title='a b*'. */
+static bool parse_query(struct parse *p, struct action_query *q) {
+	*q = (struct action_query){0};
+	if (*p->s == '!') {
+		q->negate = true;
+		p->s++;
+	}
+	const char *name = p->s;
+	while (isalnum((unsigned char)*p->s) || *p->s == '_') {
+		p->s++;
+	}
+	size_t len = p->s - name;
+	for (size_t i = 0; i < sizeof(queries) / sizeof(queries[0]); i++) {
+		if (len != strlen(queries[i].name) ||
+				strncasecmp(name, queries[i].name, len) != 0) {
+			continue;
+		}
+		q->type = queries[i].type;
+		if (!queries[i].pattern) {
+			if (*p->s == '=') {
+				return fail(p, "%s takes no =; write !%s for not",
+					queries[i].name, queries[i].name);
+			}
+			return true;
+		}
+		if (*p->s != '=') {
+			return fail(p, "%s needs = and a pattern, such as %s=foot*",
+				queries[i].name, queries[i].name);
+		}
+		p->s++;
+		const char *start = p->s, *end;
+		if (*p->s == '"' || *p->s == '\'') {
+			char quote = *p->s++;
+			start = p->s;
+			while (*p->s && *p->s != quote) {
+				p->s++;
+			}
+			if (!*p->s) {
+				return fail(p, "a quote is not closed");
+			}
+			end = p->s++;
+		} else {
+			while (*p->s && !isspace((unsigned char)*p->s) && *p->s != '{') {
+				p->s++;
+			}
+			end = p->s;
+		}
+		q->pattern = xstrndup(start, end - start);
+		return true;
+	}
+	char given[64];
+	snprintf(given, sizeof(given), "%.*s", (int)len, name);
+	for (size_t i = 0; i < sizeof(planned_queries) / sizeof(planned_queries[0]);
+			i++) {
+		if (strcasecmp(given, planned_queries[i]) == 0) {
+			return fail(p, "the condition %s isn't built yet", given);
+		}
+	}
+	if (len == 0) {
+		return fail(p, "expected a condition or { at \"%.20s\"", p->s);
+	}
+	return fail(p, "unknown condition \"%s\"; use focused, decorated, "
+		"app_id= or title=", given);
+}
+
+static bool parse_list(struct parse *p, struct action_list *out);
+
+/* A { ... } block, with p->s on the {. */
+static bool parse_block(struct parse *p, struct action_list *out) {
+	if (p->depth >= MAX_NESTING) {
+		return fail(p, "braces nested too deeply");
+	}
+	p->s++;
+	p->depth++;
+	if (!parse_list(p, out)) {
+		return false;
+	}
+	p->depth--;
+	return true;
+}
+
+/* If or ForEach, with p->s just after the word. */
+static bool parse_if(struct parse *p, struct action_list *out,
+		enum action_type type) {
+	struct action a = {
+		.type = type,
+		.then = xcalloc(1, sizeof(struct action_list)),
+		.otherwise = xcalloc(1, sizeof(struct action_list)),
+	};
+	push(out, a);
+	struct action *at = &out->v[out->len - 1];
+	const char *word = type == ACTION_IF ? "If" : "ForEach";
+	for (;;) {
+		skip_space(p);
+		if (*p->s == '{') {
+			break;
+		}
+		if (!*p->s || *p->s == ';' || *p->s == '}') {
+			return fail(p, "%s needs { and actions after its conditions",
+				word);
+		}
+		at->queries = realloc(at->queries,
+			(at->nqueries + 1) * sizeof(*at->queries));
+		if (!at->queries) {
+			abort();
+		}
+		if (!parse_query(p, &at->queries[at->nqueries])) {
+			return false;
+		}
+		at->nqueries++;
+	}
+	if (type == ACTION_IF && at->nqueries == 0) {
+		return fail(p, "If needs a condition before {");
+	}
+	if (!parse_block(p, at->then)) {
+		return false;
+	}
+	const char *before = p->s;
+	skip_space(p);
+	if (strncasecmp(p->s, "Else", 4) == 0 &&
+			!isalnum((unsigned char)p->s[4])) {
+		p->s += 4;
+		skip_space(p);
+		if (*p->s != '{') {
+			return fail(p, "Else needs { and actions after it");
+		}
+		return parse_block(p, at->otherwise);
+	}
+	p->s = before;
+	return true;
+}
+
+/* Actions up to the end, or inside braces up to the }. */
+static bool parse_list(struct parse *p, struct action_list *out) {
+	for (;;) {
+		skip_space(p);
+		if (!*p->s) {
+			return p->depth == 0 || fail(p, "a { is not closed");
+		}
+		if (*p->s == '}' && p->depth > 0) {
+			p->s++;
+			return true;
+		}
+		const char *word = p->s;
+		while (isalnum((unsigned char)*p->s)) {
+			p->s++;
+		}
+		size_t len = p->s - word;
+		bool sep = !*p->s || isspace((unsigned char)*p->s) || *p->s == '{';
+		if (sep && len == 2 && strncasecmp(word, "If", 2) == 0) {
+			if (!parse_if(p, out, ACTION_IF)) {
+				return false;
+			}
+		} else if (sep && len == 7 && strncasecmp(word, "ForEach", 7) == 0) {
+			if (!parse_if(p, out, ACTION_FOREACH)) {
+				return false;
+			}
+		} else {
+			p->s = word;
+			const char *end = action_end(p);
+			if (!end) {
+				return fail(p, "a quote is not closed");
+			}
+			const char *trim = end;
+			while (trim > word && isspace((unsigned char)trim[-1])) {
+				trim--;
+			}
+			if (trim - word == 4 && strncasecmp(word, "None", 4) == 0) {
+				return fail(p, "None must be alone");
+			}
+			if (trim > word && !parse_plain(p, out, word, trim)) {
+				return false;
+			}
+			p->s = end;
+		}
+		skip_space(p);
+		if (*p->s == ';') {
+			p->s++;
+		} else if (*p->s && !(*p->s == '}' && p->depth > 0)) {
+			return fail(p, "expected ; at \"%.20s\"", p->s);
+		}
+	}
 }
 
 bool action_list_parse(struct action_list *out, const char *text,
 		enum action_where where, char *err, size_t err_size) {
 	*out = (struct action_list){0};
-	const char *s = text;
-	for (;;) {
-		while (isspace((unsigned char)*s)) {
-			s++;
+	const char *t = text;
+	while (isspace((unsigned char)*t)) {
+		t++;
+	}
+	size_t len = strlen(t);
+	while (len > 0 && isspace((unsigned char)t[len - 1])) {
+		len--;
+	}
+	if (len == 0 || (len == 4 && strncasecmp(t, "None", 4) == 0)) {
+		return true;
+	}
+	struct parse p = { text, where, err, err_size, 0 };
+	if (!parse_list(&p, out)) {
+		action_list_finish(out);
+		return false;
+	}
+	return true;
+}
+
+/* ---- Running ---------------------------------------------------------- */
+
+static bool test_one(const struct action_query *q,
+		const struct action_window *w) {
+	switch (q->type) {
+	case QUERY_FOCUSED:
+		return w->focused;
+	case QUERY_DECORATED:
+		return w->decorated;
+	case QUERY_APP_ID:
+		return fnmatch(q->pattern, w->app_id ? w->app_id : "",
+			FNM_CASEFOLD) == 0;
+	case QUERY_TITLE:
+		return fnmatch(q->pattern, w->title ? w->title : "",
+			FNM_CASEFOLD) == 0;
+	}
+	return false;
+}
+
+bool action_test(const struct action *action, const struct action_window *w) {
+	for (size_t i = 0; i < action->nqueries; i++) {
+		const struct action_query *q = &action->queries[i];
+		bool yes = w ? test_one(q, w) : false;
+		if (yes == q->negate) {
+			return false;
 		}
-		/* Find the ; that ends this action, outside quotes. */
-		const char *end = s;
-		char quote = 0;
-		while (*end && (quote || *end != ';')) {
-			if (quote && *end == '\\' && end[1]) {
-				end++;
-			} else if (*end == quote) {
-				quote = 0;
-			} else if (!quote && (*end == '"' || *end == '\'')) {
-				quote = *end;
+	}
+	return true;
+}
+
+/* ---- Writing back --------------------------------------------------- */
+
+struct out {
+	char *buf;
+	size_t size, n;
+};
+
+__attribute__((format(printf, 2, 3)))
+static void put(struct out *o, const char *fmt, ...) {
+	if (o->n >= o->size) {
+		return;
+	}
+	va_list ap;
+	va_start(ap, fmt);
+	int k = vsnprintf(o->buf + o->n, o->size - o->n, fmt, ap);
+	va_end(ap);
+	o->n += k > 0 ? (size_t)k : 0;
+}
+
+static void put_list(struct out *o, const struct action_list *list) {
+	for (size_t i = 0; i < list->len; i++) {
+		const struct action *a = &list->v[i];
+		put(o, "%s%s", i ? "; " : "", action_name(a->type));
+		if (a->arg) {
+			put(o, " %s", a->arg);
+		}
+		if (!a->then) {
+			continue;
+		}
+		for (size_t j = 0; j < a->nqueries; j++) {
+			const struct action_query *q = &a->queries[j];
+			put(o, " %s%s", q->negate ? "!" : "", queries[q->type].name);
+			if (q->pattern) {
+				put(o, "='%s'", q->pattern);
 			}
-			end++;
 		}
-		if (quote) {
-			snprintf(err, err_size, "a quote is not closed");
-			action_list_finish(out);
-			return false;
+		put(o, " { ");
+		put_list(o, a->then);
+		put(o, " }");
+		if (a->otherwise->len) {
+			put(o, " Else { ");
+			put_list(o, a->otherwise);
+			put(o, " }");
 		}
-		const char *trim = end;
-		while (trim > s && isspace((unsigned char)trim[-1])) {
-			trim--;
-		}
-		bool none = trim - s == 4 && strncasecmp(s, "None", 4) == 0;
-		if (trim > s && !none &&
-				!parse_one(out, s, trim, where, err, err_size)) {
-			action_list_finish(out);
-			return false;
-		}
-		if (none && (out->len > 0 || *end == ';')) {
-			snprintf(err, err_size, "None must be alone");
-			action_list_finish(out);
-			return false;
-		}
-		if (*end != ';') {
-			return true;
-		}
-		s = end + 1;
 	}
 }
 
 const char *action_list_str(const struct action_list *list, char *buf,
 		size_t size) {
-	size_t n = 0;
 	buf[0] = '\0';
 	if (list->len == 0) {
 		snprintf(buf, size, "None");
 		return buf;
 	}
-	for (size_t i = 0; i < list->len && n < size; i++) {
-		const struct action *a = &list->v[i];
-		n += snprintf(buf + n, size - n, "%s%s%s%s", i ? "; " : "",
-			action_name(a->type), a->arg ? " " : "", a->arg ? a->arg : "");
-	}
+	struct out o = { buf, size, 0 };
+	put_list(&o, list);
 	return buf;
 }

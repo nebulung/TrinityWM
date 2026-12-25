@@ -355,10 +355,56 @@ static void drag_view(struct trinitywm_server *server, struct view *view,
 	start_grab(view, TINYWL_CURSOR_RESIZE, edges);
 }
 
+static bool test_view(const struct action *a, struct view *view) {
+	if (!view) {
+		return action_test(a, NULL);
+	}
+	struct action_window w = {
+		.focused = view->frame->focused,
+		.decorated = view->frame->decorated,
+		.app_id = view->impl->get_app_id(view),
+		.title = view->impl->get_title(view),
+	};
+	return action_test(a, &w);
+}
+
+static bool run_list(struct trinitywm_server *server,
+	const struct action_list *list, struct view *view, int context);
+
+/* ForEach: the windows are listed first, as running actions may reorder
+ * or close them. Returns true on Stop. */
+static bool run_foreach(struct trinitywm_server *server,
+		const struct action *a, int context) {
+	size_t n = wl_list_length(&server->views), i = 0;
+	unsigned int *ids = calloc(n ? n : 1, sizeof(*ids));
+	struct view *view;
+	wl_list_for_each(view, &server->views, link) {
+		ids[i++] = view->id;
+	}
+	bool stop = false;
+	for (i = 0; i < n && !stop; i++) {
+		wl_list_for_each(view, &server->views, link) {
+			if (view->id == ids[i]) {
+				stop = run_list(server, test_view(a, view) ? a->then :
+					a->otherwise, view, context);
+				break;
+			}
+		}
+	}
+	free(ids);
+	return stop;
+}
+
 /* Run a list of actions in order. view is the window they act on, or NULL
  * if there is none; actions that need one then do nothing. context is the
  * mouse context clicked, or -1 for keys and trinitywm-ctl. */
 static void run_actions(struct trinitywm_server *server,
+		const struct action_list *list, struct view *view, int context) {
+	run_list(server, list, view, context);
+}
+
+/* run_actions; returns true if a Stop ended the list. */
+static bool run_list(struct trinitywm_server *server,
 		const struct action_list *list, struct view *view, int context) {
 	for (size_t i = 0; i < list->len; i++) {
 		const struct action *a = &list->v[i];
@@ -399,6 +445,19 @@ static void run_actions(struct trinitywm_server *server,
 		case ACTION_BREAKCHROOT:
 			reset_chains(server, 1);
 			break;
+		case ACTION_IF:
+			if (run_list(server, test_view(a, view) ? a->then :
+					a->otherwise, view, context)) {
+				return true;
+			}
+			break;
+		case ACTION_FOREACH:
+			if (run_foreach(server, a, context)) {
+				return true;
+			}
+			break;
+		case ACTION_STOP:
+			return true;
 		case ACTION_RECONFIGURE:
 			/* Later, as reloading frees this list. */
 			if (!server->reconfigure_pending) {
@@ -413,6 +472,7 @@ static void run_actions(struct trinitywm_server *server,
 			break;
 		}
 	}
+	return false;
 }
 
 /* The key for this keycode inside chain (-1: the top), as an index into
