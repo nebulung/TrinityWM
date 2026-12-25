@@ -1113,9 +1113,10 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	}
 
 	view->mapped = true;
-	wl_list_insert(&server->views, &view->link);
 	frame_set_scale(view->frame, frame_scale(server));
 	frame_update(view->frame);
+	/* focus_view puts it at the front of the list, after unfocusing the
+	 * window that was there. */
 	focus_view(view);
 }
 

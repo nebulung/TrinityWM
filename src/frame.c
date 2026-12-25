@@ -138,17 +138,54 @@ static void outer_size(struct frame *frame, int *width, int *height) {
 	*height = geo.height + b.top + b.bottom;
 }
 
+/* The Close button's box inside a frame of this width. */
+static struct wlr_box close_box(const struct frame *frame, int width) {
+	const struct theme_button *b = &frame->theme->close;
+	int x = b->from_right ? width - b->x - b->width : b->x;
+	return (struct wlr_box){x, b->y, b->width, b->height};
+}
+
+/* Show the Close picture for the button's state. */
+static void update_close(struct frame *frame) {
+	if (!frame->close) {
+		return;
+	}
+	enum theme_button_state state = THEME_BUTTON_NORMAL;
+	if (frame->close_pressed) {
+		state = THEME_BUTTON_PRESSED;
+	} else if (frame->close_hover) {
+		state = THEME_BUTTON_HOVER;
+	} else if (!frame->focused) {
+		state = THEME_BUTTON_UNFOCUSED;
+	}
+	wlr_scene_buffer_set_buffer(frame->close, frame->close_states[state]);
+	wlr_scene_buffer_set_dest_size(frame->close, frame->theme->close.width,
+		frame->theme->close.height);
+}
+
+static void set_drawn_parts_enabled(struct frame *frame, bool enabled) {
+	wlr_scene_node_set_enabled(&frame->image->node, enabled);
+	if (frame->close) {
+		wlr_scene_node_set_enabled(&frame->close->node, enabled);
+	}
+}
+
 static void redraw(struct frame *frame) {
 	int width, height;
 	outer_size(frame, &width, &height);
 	if (!frame->decorated || width <= 0 || height <= 0) {
-		wlr_scene_node_set_enabled(&frame->image->node, false);
+		set_drawn_parts_enabled(frame, false);
 		return;
+	}
+	update_close(frame);
+	if (frame->close) {
+		struct wlr_box box = close_box(frame, width);
+		wlr_scene_node_set_position(&frame->close->node, box.x, box.y);
 	}
 	if (frame->drawn && width == frame->drawn_width &&
 			height == frame->drawn_height &&
 			frame->focused == frame->drawn_focused) {
-		wlr_scene_node_set_enabled(&frame->image->node, true);
+		set_drawn_parts_enabled(frame, true);
 		return;
 	}
 
@@ -162,13 +199,23 @@ static void redraw(struct frame *frame) {
 	const struct theme_picture *pic = &theme->frame;
 	draw_nine_slice(cr, frame->focused ? pic->focused : pic->unfocused,
 		theme->image_scale, pic->slice, 0, 0, width, height);
+
+	/* Optional titlebar pictures, laid over the frame. */
+	const struct theme_picture *tp = &theme->titlebar.picture;
+	if (tp->focused) {
+		int x = theme->titlebar.left;
+		int w = width - theme->titlebar.left - theme->titlebar.right;
+		draw_nine_slice(cr, frame->focused ? tp->focused : tp->unfocused,
+			theme->image_scale, tp->slice, x, theme->titlebar.top, w,
+			theme->titlebar.height);
+	}
 	cairo_destroy(cr);
 
 	struct wlr_buffer *buffer = buffer_from_cairo(surface);
 	wlr_scene_buffer_set_buffer(frame->image, buffer);
 	wlr_scene_buffer_set_dest_size(frame->image, width, height);
 	wlr_buffer_drop(buffer);
-	wlr_scene_node_set_enabled(&frame->image->node, true);
+	set_drawn_parts_enabled(frame, true);
 
 	if (frame->drawn) {
 		cairo_surface_destroy(frame->drawn);
@@ -189,11 +236,24 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 	frame->tree->node.data = frame;
 	frame->image = wlr_scene_buffer_create(frame->tree, NULL);
 	wlr_scene_node_set_enabled(&frame->image->node, false);
+	if (theme->close.shown) {
+		/* One buffer per state, sharing the theme's pictures. */
+		for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+			frame->close_states[i] = buffer_from_cairo(theme->close.image[i]);
+		}
+		frame->close = wlr_scene_buffer_create(frame->tree, NULL);
+		wlr_scene_node_set_enabled(&frame->close->node, false);
+	}
 	view->frame = frame;
 	return frame;
 }
 
 void frame_destroy(struct frame *frame) {
+	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+		if (frame->close_states[i]) {
+			wlr_buffer_drop(frame->close_states[i]);
+		}
+	}
 	if (frame->drawn) {
 		cairo_surface_destroy(frame->drawn);
 	}

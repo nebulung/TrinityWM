@@ -14,6 +14,7 @@
 #include "theme.h"
 #include "view.h"
 
+struct wlr_buffer;
 struct wlr_scene_buffer;
 
 struct frame {
@@ -21,6 +22,9 @@ struct frame {
 	const struct theme *theme;
 	struct wlr_scene_tree *tree;      /* node.data points back to the frame */
 	struct wlr_scene_buffer *image;   /* the drawn frame, behind the view */
+	struct wlr_scene_buffer *close;   /* the Close button, or NULL */
+	struct wlr_buffer *close_states[THEME_BUTTON_STATES];
+	bool close_hover, close_pressed;
 	bool decorated, focused;
 	double scale;                     /* pixels per logical pixel to draw at */
 
