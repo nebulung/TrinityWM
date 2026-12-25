@@ -13,6 +13,7 @@
 enum arg_kind {
 	ARG_NONE,
 	ARG_COMMAND, /* the rest of the action, required */
+	ARG_DIR,     /* optional: both (the default), horizontal or vertical */
 };
 
 #define IN_ALL (ACTION_IN_KEY | ACTION_IN_MOUSE | ACTION_IN_MENU | ACTION_IN_CTL)
@@ -38,6 +39,22 @@ static const struct {
 	{"If",          ACTION_IF,          ARG_NONE,    IN_ALL},
 	{"ForEach",     ACTION_FOREACH,     ARG_NONE,    IN_ALL},
 	{"Stop",        ACTION_STOP,        ARG_NONE,    IN_ALL},
+	{"Iconify",     ACTION_ICONIFY,     ARG_NONE,    IN_ALL},
+	{"Maximize",    ACTION_MAXIMIZE,    ARG_DIR,     IN_ALL},
+	{"Unmaximize",  ACTION_UNMAXIMIZE,  ARG_DIR,     IN_ALL},
+	{"ToggleMaximize", ACTION_TOGGLEMAXIMIZE, ARG_DIR, IN_ALL},
+	{"Shade",       ACTION_SHADE,       ARG_NONE,    IN_ALL},
+	{"Unshade",     ACTION_UNSHADE,     ARG_NONE,    IN_ALL},
+	{"ToggleShade", ACTION_TOGGLESHADE, ARG_NONE,    IN_ALL},
+	{"ShadeLower",  ACTION_SHADELOWER,  ARG_NONE,    IN_ALL},
+	{"UnshadeRaise", ACTION_UNSHADERAISE, ARG_NONE,  IN_ALL},
+	{"ToggleFullscreen", ACTION_TOGGLEFULLSCREEN, ARG_NONE, IN_ALL},
+	{"ToggleOmnipresent", ACTION_TOGGLEOMNIPRESENT, ARG_NONE, IN_ALL},
+	{"ToggleAlwaysOnTop", ACTION_TOGGLEALWAYSONTOP, ARG_NONE, IN_ALL},
+	{"ToggleAlwaysOnBottom", ACTION_TOGGLEALWAYSONBOTTOM, ARG_NONE, IN_ALL},
+	{"SendToTopLayer", ACTION_SENDTOTOPLAYER, ARG_NONE, IN_ALL},
+	{"SendToNormalLayer", ACTION_SENDTONORMALLAYER, ARG_NONE, IN_ALL},
+	{"SendToBottomLayer", ACTION_SENDTOBOTTOMLAYER, ARG_NONE, IN_ALL},
 };
 
 /* Other spellings: PekWM's, and the names TrinityWM used before. */
@@ -55,13 +72,8 @@ static const char *const planned[] = {
 	"ShowMenu", "NextWindow", "PreviousWindow", "DirectionalCycleWindows",
 	"DirectionalTargetWindow", "GoToDesktop", "SendToDesktop", "AddDesktop",
 	"RemoveDesktop", "ToggleShowDesktop", "Debug",
-	"Unfocus", "FocusToBottom", "RaiseLower", "ShadeLower", "UnshadeRaise",
-	"Kill", "Iconify", "Shade", "Unshade", "ToggleShade", "Decorate",
-	"Undecorate", "ToggleDecorations", "ToggleFullscreen",
-	"ToggleOmnipresent", "ToggleAlwaysOnTop", "ToggleAlwaysOnBottom",
-	"SendToLayer", "SendToTopLayer", "SendToBottomLayer",
-	"SendToNormalLayer", "Maximize", "Unmaximize", "ToggleMaximize",
-	"MoveResizeTo", "MoveToCenter", "MoveRelative", "ResizeRelative",
+	"Unfocus", "FocusToBottom", "RaiseLower", "Kill", "Decorate",
+	"Undecorate", "ToggleDecorations", "SendToLayer", "MoveResizeTo", "MoveToCenter", "MoveRelative", "ResizeRelative",
 	"MoveToEdge", "GrowToEdge", "GrowToFill", "ShrinkToEdge",
 	"SessionLogout",
 	/* PekWM */
@@ -141,7 +153,7 @@ static void push(struct action_list *list, struct action a) {
 }
 
 static void copy_action(struct action *dst, const struct action *src) {
-	*dst = (struct action){ .type = src->type };
+	*dst = (struct action){ .type = src->type, .value = src->value };
 	if (src->arg) {
 		dst->arg = xstrndup(src->arg, strlen(src->arg));
 	}
@@ -264,6 +276,26 @@ static bool parse_plain(struct parse *p, struct action_list *out,
 			push(out, (struct action){ .type = actions[i].type });
 			return true;
 		}
+		if (actions[i].arg == ARG_DIR) {
+			int value = ACTION_DIR_BOTH;
+			char dir[16];
+			snprintf(dir, sizeof(dir), "%.*s", (int)(end - arg), arg);
+			if (arg == end || strcasecmp(dir, "both") == 0) {
+				value = ACTION_DIR_BOTH;
+			} else if (strcasecmp(dir, "horizontal") == 0 ||
+					strcasecmp(dir, "horz") == 0) {
+				value = ACTION_DIR_HORIZONTAL;
+			} else if (strcasecmp(dir, "vertical") == 0 ||
+					strcasecmp(dir, "vert") == 0) {
+				value = ACTION_DIR_VERTICAL;
+			} else {
+				return fail(p, "%s takes both, horizontal or vertical, "
+					"not \"%.*s\"", actions[i].name, (int)(end - arg), arg);
+			}
+			push(out, (struct action){ .type = actions[i].type,
+				.value = value });
+			return true;
+		}
 		if (arg == end) {
 			return fail(p, "%s needs a command after it", actions[i].name);
 		}
@@ -288,11 +320,17 @@ static const struct {
 	{"decorated", QUERY_DECORATED, false},
 	{"app_id", QUERY_APP_ID, true},
 	{"title", QUERY_TITLE, true},
+	{"maximized", QUERY_MAXIMIZED, false},
+	{"maximizedhorizontal", QUERY_MAXIMIZEDHORIZONTAL, false},
+	{"maximizedvertical", QUERY_MAXIMIZEDVERTICAL, false},
+	{"iconified", QUERY_ICONIFIED, false},
+	{"shaded", QUERY_SHADED, false},
+	{"omnipresent", QUERY_OMNIPRESENT, false},
+	{"fullscreen", QUERY_FULLSCREEN, false},
 };
 
 static const char *const planned_queries[] = {
-	"maximized", "maximizedhorizontal", "maximizedvertical", "iconified",
-	"shaded", "urgent", "omnipresent", "desktop", "activedesktop",
+	"urgent", "desktop", "activedesktop",
 	"monitor", "type", "role", "class", "name",
 };
 
@@ -357,8 +395,8 @@ static bool parse_query(struct parse *p, struct action_query *q) {
 	if (len == 0) {
 		return fail(p, "expected a condition or { at \"%.20s\"", p->s);
 	}
-	return fail(p, "unknown condition \"%s\"; use focused, decorated, "
-		"app_id= or title=", given);
+	return fail(p, "unknown condition \"%s\"; conditions are such as "
+		"focused, maximized, shaded or app_id=", given);
 }
 
 static bool parse_list(struct parse *p, struct action_list *out);
@@ -517,6 +555,20 @@ static bool test_one(const struct action_query *q,
 	case QUERY_TITLE:
 		return fnmatch(q->pattern, w->title ? w->title : "",
 			FNM_CASEFOLD) == 0;
+	case QUERY_MAXIMIZED:
+		return w->maximized_horizontal && w->maximized_vertical;
+	case QUERY_MAXIMIZEDHORIZONTAL:
+		return w->maximized_horizontal;
+	case QUERY_MAXIMIZEDVERTICAL:
+		return w->maximized_vertical;
+	case QUERY_ICONIFIED:
+		return w->iconified;
+	case QUERY_SHADED:
+		return w->shaded;
+	case QUERY_OMNIPRESENT:
+		return w->omnipresent;
+	case QUERY_FULLSCREEN:
+		return w->fullscreen;
 	}
 	return false;
 }
@@ -557,6 +609,11 @@ static void put_list(struct out *o, const struct action_list *list) {
 		put(o, "%s%s", i ? "; " : "", action_name(a->type));
 		if (a->arg) {
 			put(o, " %s", a->arg);
+		}
+		if (a->value == ACTION_DIR_HORIZONTAL) {
+			put(o, " horizontal");
+		} else if (a->value == ACTION_DIR_VERTICAL) {
+			put(o, " vertical");
 		}
 		if (!a->then) {
 			continue;

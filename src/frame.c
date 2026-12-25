@@ -58,7 +58,7 @@ static double draw_title(cairo_t *cr, const struct theme *theme,
 /* ---- The frame ----------------------------------------------------------- */
 
 struct theme_box frame_border(const struct frame *frame) {
-	if (!frame->decorated) {
+	if (!frame->decorated || frame->fullscreen) {
 		return (struct theme_box){0, 0, 0, 0};
 	}
 	return frame->theme->border;
@@ -70,7 +70,7 @@ static void outer_size(struct frame *frame, int *width, int *height) {
 	frame->view->impl->get_geometry(frame->view, &geo);
 	struct theme_box b = frame_border(frame);
 	*width = geo.width + b.left + b.right;
-	*height = geo.height + b.top + b.bottom;
+	*height = (frame->shaded ? 0 : geo.height) + b.top + b.bottom;
 }
 
 /* The Close button's box inside a frame of this width. */
@@ -117,7 +117,8 @@ static cairo_surface_t *picture_for(const struct frame *frame,
 static void redraw(struct frame *frame) {
 	int width, height;
 	outer_size(frame, &width, &height);
-	if (!frame->decorated || width <= 0 || height <= 0) {
+	if (!frame->decorated || frame->fullscreen || width <= 0 ||
+			height <= 0) {
 		set_drawn_parts_enabled(frame, false);
 		return;
 	}
@@ -262,7 +263,8 @@ static uint32_t resize_edges_at(const struct frame *frame, double x, double y) {
 static struct frame_hit hit_local(const struct frame *frame, double x, double y) {
 	struct frame_hit hit = {FRAME_PART_NONE, 0};
 	const struct theme *t = frame->theme;
-	if (!frame->decorated || !frame->drawn || x < 0 || y < 0 ||
+	if (!frame->decorated || frame->fullscreen || !frame->drawn ||
+			x < 0 || y < 0 ||
 			x >= frame->drawn_width || y >= frame->drawn_height) {
 		return hit;
 	}
@@ -336,6 +338,7 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 	frame->view = view;
 	frame->theme = theme;
 	frame->scale = 1;
+	frame->layer = FRAME_LAYER_NORMAL;
 	frame->tree = wlr_scene_tree_create(parent);
 	frame->tree->node.data = frame;
 	frame->image = wlr_scene_buffer_create(frame->tree, NULL);
@@ -378,6 +381,8 @@ void frame_update(struct frame *frame) {
 	if (frame->view->content) {
 		wlr_scene_node_set_position(&frame->view->content->node,
 			b.left - geo.x, b.top - geo.y);
+		wlr_scene_node_set_enabled(&frame->view->content->node,
+			!frame->shaded);
 	}
 	redraw(frame);
 }
@@ -413,6 +418,16 @@ void frame_set_scale(struct frame *frame, double scale) {
 	frame->scale = scale;
 	frame->drawn_width = 0;  /* force a redraw */
 	redraw(frame);
+}
+
+void frame_set_shaded(struct frame *frame, bool shaded) {
+	frame->shaded = shaded;
+	frame_update(frame);
+}
+
+void frame_set_fullscreen(struct frame *frame, bool fullscreen) {
+	frame->fullscreen = fullscreen;
+	frame_update(frame);
 }
 
 void frame_set_close_state(struct frame *frame, bool hover, bool pressed) {

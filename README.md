@@ -55,6 +55,8 @@ Milestone three, in progress:
   Enter, Leave). Unbound corners fall back to edges, buttons to the
   titlebar. Focus follows the mouse with `Frame { Enter { Any = "Focus" } }`.
 - `If` and `ForEach` in action lists, for run-or-raise and the like.
+- Maximise (both ways or one), iconify, shade, fullscreen, and layers
+  for always on top or below. Double-click a titlebar to maximise.
 
 ## Dependencies
 

@@ -18,6 +18,21 @@
 struct wlr_buffer;
 struct wlr_scene_buffer;
 
+/* The stacking layers, bottom first. */
+enum frame_layer {
+	FRAME_LAYER_BELOW,
+	FRAME_LAYER_NORMAL,
+	FRAME_LAYER_ABOVE,
+	FRAME_LAYER_FULLSCREEN,
+	FRAME_LAYERS,
+};
+
+/* Which ways a frame is maximised. */
+enum {
+	FRAME_MAX_HORIZONTAL = 1,
+	FRAME_MAX_VERTICAL = 2,
+};
+
 /* What a point on the frame does when clicked. */
 enum frame_part {
 	FRAME_PART_NONE,     /* nothing: the click passes through */
@@ -42,6 +57,17 @@ struct frame {
 	bool close_hover, close_pressed;
 	bool decorated, focused;
 	bool attention;                   /* the window wants attention */
+
+	/* The window's state. The frame draws shaded and fullscreen; the rest
+	 * is kept here for the window manager and for toggled buttons. */
+	bool shaded;      /* rolled up to its titlebar */
+	bool fullscreen;  /* no decoration, covers its output */
+	bool iconified;   /* hidden until focused again */
+	bool sticky;      /* on every workspace */
+	unsigned maximized;               /* FRAME_MAX_* */
+	enum frame_layer layer;           /* below, normal or above */
+	struct wlr_box restore;           /* the window's box before maximise
+	                                   * or fullscreen, layout coordinates */
 	double scale;                     /* pixels per logical pixel to draw at */
 
 	/* What the picture was last drawn for, to redraw only on change. */
@@ -59,7 +85,8 @@ void frame_destroy(struct frame *frame);
 /* Draw the frame with another theme, such as after a reload. */
 void frame_set_theme(struct frame *frame, const struct theme *theme);
 
-/* The border around the view: the theme's, or zero when undecorated. */
+/* The border around the view: the theme's, or zero when undecorated or
+ * fullscreen. */
 struct theme_box frame_border(const struct frame *frame);
 
 void frame_set_decorated(struct frame *frame, bool decorated);
@@ -67,6 +94,10 @@ void frame_set_focused(struct frame *frame, bool focused);
 /* Show the theme's Attention look, for a window that wants attention. */
 void frame_set_attention(struct frame *frame, bool attention);
 void frame_set_scale(struct frame *frame, double scale);
+/* Roll the frame up to its border, hiding the window, or down again. */
+void frame_set_shaded(struct frame *frame, bool shaded);
+/* Draw no decoration. The caller places the frame. */
+void frame_set_fullscreen(struct frame *frame, bool fullscreen);
 
 /* Place the view inside the frame and redraw if its size changed. Call it
  * after the view commits a new size. */

@@ -150,7 +150,7 @@ static void test_mistakes(void) {
 		"Keys {\n Mod+Q = \"Move\"\n",
 		"Keys {\n Mod+Q = \"Exec\"\n",
 		"Keys {\n Mod+Q = \"Execfoo\"\n",
-		"Mouse {\n Mod+Left = \"Iconify\"\n",
+		"Mouse {\n Mod+Left = \"Kill\"\n",
 		"Mouse {\n Mod+Wheel = \"Move\"\n",
 		"Mouse {\n Titlebar { Push { Left = \"Move\" } }\n",
 		"Mouse {\n Middle { Press { Left = \"Move\" } }\n",

@@ -56,11 +56,11 @@ static void test_if(void) {
 	RT("If focused { }", K, "If focused {  }");
 	RT("If { Close }", K, "ERR: If needs a condition before {");
 	RT("If focused Close", K,
-		"ERR: unknown condition \"Close\"; use focused, decorated, app_id= "
-		"or title=");
+		"ERR: unknown condition \"Close\"; conditions are such as "
+		"focused, maximized, shaded or app_id=");
 	RT("If focused { Close", K, "ERR: a { is not closed");
-	RT("If maximized { Close }", K,
-		"ERR: the condition maximized isn't built yet");
+	RT("If urgent { Close }", K,
+		"ERR: the condition urgent isn't built yet");
 	RT("If app_id { Close }", K,
 		"ERR: app_id needs = and a pattern, such as app_id=foot*");
 	RT("If focused=yes { Close }", K,
@@ -70,6 +70,14 @@ static void test_if(void) {
 	RT("If focused { Close } Lower", K, "ERR: expected ; at \"Lower\"");
 	RT("If focused { Move }", K, "ERR: Move can't be used in a key binding");
 	RT("If focused { None }", K, "ERR: None must be alone");
+	RT("Maximize", K, "Maximize");
+	RT("ToggleMaximize vert", K, "ToggleMaximize vertical");
+	RT("Unmaximize Horizontal", K, "Unmaximize horizontal");
+	RT("Maximize sideways", K, "ERR: Maximize takes both, horizontal or "
+		"vertical, not \"sideways\"");
+	RT("Iconify foo", K, "ERR: Iconify takes nothing after it");
+	RT("If !shaded maximizedvertical { ToggleShade }", K,
+		"If !shaded maximizedvertical { ToggleShade }");
 
 	/* Testing windows. */
 	struct action_list list;
@@ -77,7 +85,8 @@ static void test_if(void) {
 	CHECK(action_list_parse(&list, "If focused app_id=FOO* !title=*x* "
 		"{ Close }", K, err, sizeof(err)));
 	const struct action *a = &list.v[0];
-	struct action_window w = { true, true, "foot", "top" };
+	struct action_window w = { .focused = true, .decorated = true,
+		.app_id = "foot", .title = "top" };
 	CHECK(action_test(a, &w));
 	w.title = "vix";
 	CHECK(!action_test(a, &w));
@@ -86,6 +95,18 @@ static void test_if(void) {
 	w.focused = false;
 	CHECK(!action_test(a, &w));
 	CHECK(!action_test(a, NULL));
+	{
+		struct action_list l2;
+		CHECK(action_list_parse(&l2, "If maximized !iconified { Close }", K,
+			err, sizeof(err)));
+		struct action_window m = { .maximized_horizontal = true };
+		CHECK(!action_test(&l2.v[0], &m));
+		m.maximized_vertical = true;
+		CHECK(action_test(&l2.v[0], &m));
+		m.iconified = true;
+		CHECK(!action_test(&l2.v[0], &m));
+		action_list_finish(&l2);
+	}
 	struct action_list copy;
 	action_list_copy(&copy, &list);
 	action_list_finish(&list);
@@ -118,7 +139,7 @@ int main(void) {
 	RT("Move", K, "ERR: Move can't be used in a key binding");
 	RT("Execute", K, "ERR: Execute needs a command after it");
 	RT("Close now", K, "ERR: Close takes nothing after it");
-	RT("Iconify", K, "ERR: Iconify isn't built yet");
+	RT("Kill", K, "ERR: Kill isn't built yet");
 	RT("Frobnicate", K, "ERR: unknown action \"Frobnicate\"");
 	RT("Raise; Bogus", K, "ERR: unknown action \"Bogus\"");
 	RT("None; Close", K, "ERR: None must be alone");

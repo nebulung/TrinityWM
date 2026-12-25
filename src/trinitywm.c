@@ -96,7 +96,8 @@ struct trinitywm_server {
 	struct wlr_allocator *allocator;
 	struct wlr_scene *scene;
 	struct wlr_scene_output_layout *scene_layout;
-	struct wlr_scene_tree *view_tree;    /* windows */
+	struct wlr_scene_tree *view_tree;    /* windows, in layers: */
+	struct wlr_scene_tree *layers[FRAME_LAYERS];
 	struct wlr_scene_tree *overlay_tree; /* popups, above every window */
 	/* Apps such as VMs and remote desktops may ask for every key. */
 	struct wlr_keyboard_shortcuts_inhibit_manager_v1 *inhibit_mgr;
@@ -201,6 +202,7 @@ struct xdg_view {
 	struct wl_listener request_resize;
 	struct wl_listener request_maximize;
 	struct wl_listener request_fullscreen;
+	struct wl_listener request_minimize;
 	struct wl_listener set_title;
 
 	/* What the app asked for through xdg-decoration, if anything. */
@@ -231,6 +233,11 @@ static void focus_view(struct view *view) {
 	struct trinitywm_server *server = view->server;
 	struct wlr_seat *seat = server->seat;
 	struct wlr_surface *surface = view->impl->surface(view);
+	if (view->frame->iconified) {
+		/* Focusing an iconified window brings it back. */
+		view->frame->iconified = false;
+		wlr_scene_node_set_enabled(&view->frame->tree->node, true);
+	}
 	if (!wl_list_empty(&server->views)) {
 		struct view *prev = wl_container_of(server->views.next, prev, link);
 		if (prev == view &&
@@ -318,6 +325,7 @@ static void spawn(const char *command) {
 
 static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 	uint32_t edges);
+static void reset_cursor_mode(struct trinitywm_server *server);
 static void idle_reconfigure(void *data);
 static struct wlr_box view_box(struct view *view);
 
@@ -359,6 +367,139 @@ static void drag_view(struct trinitywm_server *server, struct view *view,
 	start_grab(view, TINYWL_CURSOR_RESIZE, edges);
 }
 
+/* ---- Window states -------------------------------------------------------- */
+
+/* The output a window is on: the one under its middle, or the nearest. */
+static struct wlr_box output_area(struct view *view) {
+	struct trinitywm_server *server = view->server;
+	struct wlr_box box = view_box(view), area = {0};
+	double x, y;
+	wlr_output_layout_closest_point(server->output_layout, NULL,
+		box.x + box.width / 2.0, box.y + box.height / 2.0, &x, &y);
+	struct wlr_output *output =
+		wlr_output_layout_output_at(server->output_layout, x, y);
+	if (output) {
+		wlr_output_layout_get_box(server->output_layout, output, &area);
+	}
+	return area;
+}
+
+/* Put the window's own box (without its frame) at g, in layout
+ * coordinates. The app may take a while to draw at the new size. */
+static void set_view_box(struct view *view, struct wlr_box g) {
+	struct theme_box b = frame_border(view->frame);
+	frame_set_position(view->frame, g.x - b.left, g.y - b.top);
+	view->impl->set_size(view, g.width, g.height);
+}
+
+/* Remember the window's box before it is first maximised or made
+ * fullscreen, to go back to. */
+static void save_geometry(struct view *view) {
+	if (!view->frame->maximized && !view->frame->fullscreen) {
+		struct wlr_box *r = &view->frame->restore;
+		*r = view_box(view);
+		/* The size it is about to be, if it was just asked to change. */
+		view->impl->get_target_size(view, &r->width, &r->height);
+	}
+}
+
+/* Place the window as its state says: fullscreen over its output,
+ * maximised ways across it, and its saved box the other ways. */
+static void apply_geometry(struct view *view) {
+	struct frame *f = view->frame;
+	struct wlr_box area = output_area(view);
+	if (area.width <= 0 || area.height <= 0) {
+		return;
+	}
+	struct wlr_box g = f->restore;
+	if (f->fullscreen) {
+		g = area;
+	} else {
+		struct theme_box b = frame_border(f);
+		if (f->maximized & FRAME_MAX_HORIZONTAL) {
+			g.x = area.x + b.left;
+			g.width = area.width - b.left - b.right;
+		}
+		if (f->maximized & FRAME_MAX_VERTICAL) {
+			g.y = area.y + b.top;
+			g.height = area.height - b.top - b.bottom;
+		}
+	}
+	set_view_box(view, g);
+}
+
+static void view_set_layer(struct view *view, enum frame_layer layer) {
+	view->frame->layer = layer;
+	wlr_scene_node_reparent(&view->frame->tree->node, view->server->layers[
+		view->frame->fullscreen ? FRAME_LAYER_FULLSCREEN : layer]);
+}
+
+static void view_maximize(struct view *view, unsigned ways) {
+	struct frame *f = view->frame;
+	if (ways == f->maximized) {
+		return;
+	}
+	save_geometry(view);
+	f->maximized = ways;
+	view->impl->set_maximized(view, ways & FRAME_MAX_HORIZONTAL,
+		ways & FRAME_MAX_VERTICAL);
+	if (!f->fullscreen) {
+		apply_geometry(view);
+	}
+}
+
+static void view_set_fullscreen(struct view *view, bool fullscreen) {
+	struct frame *f = view->frame;
+	if (fullscreen == f->fullscreen) {
+		return;
+	}
+	save_geometry(view);
+	frame_set_fullscreen(f, fullscreen);
+	view->impl->set_fullscreen(view, fullscreen);
+	view_set_layer(view, f->layer);
+	apply_geometry(view);
+}
+
+/* Only a window with a titlebar can be shaded. */
+static void view_set_shaded(struct view *view, bool shaded) {
+	struct frame *f = view->frame;
+	if (shaded && (!f->decorated || f->fullscreen)) {
+		return;
+	}
+	if (shaded != f->shaded) {
+		frame_set_shaded(f, shaded);
+	}
+}
+
+/* Hide the window and give focus to the next one. Focusing it again
+ * brings it back. */
+static void view_iconify(struct view *view) {
+	struct trinitywm_server *server = view->server;
+	struct frame *f = view->frame;
+	if (f->iconified || !view->mapped) {
+		return;
+	}
+	if (view == server->grabbed_view) {
+		reset_cursor_mode(server);
+	}
+	bool was_focused = view == focused_view(server);
+	f->iconified = true;
+	wlr_scene_node_set_enabled(&f->tree->node, false);
+	view->impl->set_activated(view, false);
+	frame_set_focused(f, false);
+	/* To the back of the focus order. */
+	wl_list_remove(&view->link);
+	wl_list_insert(server->views.prev, &view->link);
+	if (was_focused) {
+		struct view *next = focused_view(server);
+		if (next && !next->frame->iconified) {
+			focus_view(next);
+		} else {
+			wlr_seat_keyboard_notify_clear_focus(server->seat);
+		}
+	}
+}
+
 static bool test_view(const struct action *a, struct view *view) {
 	if (!view) {
 		return action_test(a, NULL);
@@ -366,6 +507,12 @@ static bool test_view(const struct action *a, struct view *view) {
 	struct action_window w = {
 		.focused = view->frame->focused,
 		.decorated = view->frame->decorated,
+		.maximized_horizontal = view->frame->maximized & FRAME_MAX_HORIZONTAL,
+		.maximized_vertical = view->frame->maximized & FRAME_MAX_VERTICAL,
+		.iconified = view->frame->iconified,
+		.shaded = view->frame->shaded,
+		.omnipresent = view->frame->sticky,
+		.fullscreen = view->frame->fullscreen,
 		.app_id = view->impl->get_app_id(view),
 		.title = view->impl->get_title(view),
 	};
@@ -441,13 +588,82 @@ static bool run_list(struct trinitywm_server *server,
 		case ACTION_RESIZE:
 			if (view && server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH) {
 				drag_view(server, view, a->type == ACTION_RESIZE, context);
-				if (server->press.active) {
+				if (server->press.active &&
+						server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
 					server->grab_button = server->press.button;
 				}
 			}
 			break;
 		case ACTION_BREAKCHROOT:
 			reset_chains(server, 1);
+			break;
+		case ACTION_ICONIFY:
+			if (view) {
+				view_iconify(view);
+			}
+			break;
+		case ACTION_MAXIMIZE:
+		case ACTION_UNMAXIMIZE:
+		case ACTION_TOGGLEMAXIMIZE:
+			if (view) {
+				unsigned ways = view->frame->maximized;
+				bool on = a->type == ACTION_MAXIMIZE ||
+					(a->type == ACTION_TOGGLEMAXIMIZE &&
+					(ways & (unsigned)a->value) != (unsigned)a->value);
+				view_maximize(view, on ? ways | a->value : ways & ~a->value);
+			}
+			break;
+		case ACTION_SHADE:
+		case ACTION_UNSHADE:
+		case ACTION_TOGGLESHADE:
+			if (view) {
+				view_set_shaded(view, a->type == ACTION_SHADE ||
+					(a->type == ACTION_TOGGLESHADE && !view->frame->shaded));
+			}
+			break;
+		case ACTION_SHADELOWER:
+			if (view && view->frame->shaded) {
+				wlr_scene_node_lower_to_bottom(&view->frame->tree->node);
+			} else if (view) {
+				view_set_shaded(view, true);
+			}
+			break;
+		case ACTION_UNSHADERAISE:
+			if (view && view->frame->shaded) {
+				view_set_shaded(view, false);
+			} else if (view) {
+				wlr_scene_node_raise_to_top(&view->frame->tree->node);
+			}
+			break;
+		case ACTION_TOGGLEFULLSCREEN:
+			if (view) {
+				view_set_fullscreen(view, !view->frame->fullscreen);
+			}
+			break;
+		case ACTION_TOGGLEOMNIPRESENT:
+			/* Takes effect with workspaces, in milestone 6. */
+			if (view) {
+				view->frame->sticky = !view->frame->sticky;
+			}
+			break;
+		case ACTION_TOGGLEALWAYSONTOP:
+		case ACTION_TOGGLEALWAYSONBOTTOM:
+		case ACTION_SENDTOTOPLAYER:
+		case ACTION_SENDTONORMALLAYER:
+		case ACTION_SENDTOBOTTOMLAYER:
+			if (view) {
+				enum frame_layer layer = FRAME_LAYER_NORMAL;
+				if (a->type == ACTION_SENDTOTOPLAYER ||
+						(a->type == ACTION_TOGGLEALWAYSONTOP &&
+						view->frame->layer != FRAME_LAYER_ABOVE)) {
+					layer = FRAME_LAYER_ABOVE;
+				} else if (a->type == ACTION_SENDTOBOTTOMLAYER ||
+						(a->type == ACTION_TOGGLEALWAYSONBOTTOM &&
+						view->frame->layer != FRAME_LAYER_BELOW)) {
+					layer = FRAME_LAYER_BELOW;
+				}
+				view_set_layer(view, layer);
+			}
 			break;
 		case ACTION_IF:
 			if (run_list(server, test_view(a, view) ? a->then :
@@ -1505,6 +1721,38 @@ static void begin_interactive(struct view *view,
 static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 		uint32_t edges) {
 	struct trinitywm_server *server = view->server;
+	struct frame *f = view->frame;
+	if (f->fullscreen) {
+		return;
+	}
+	if (mode == TINYWL_CURSOR_MOVE && f->maximized) {
+		/* Moving a maximised window restores it under the pointer: at the
+		 * same place across it, and with its top where it was. */
+		struct wlr_box cur = view_box(view);
+		struct wlr_box *r = &f->restore;
+		if (f->maximized & FRAME_MAX_HORIZONTAL) {
+			double across = cur.width > 0 ?
+				(server->cursor->x - cur.x) / cur.width : 0.5;
+			r->x = server->cursor->x - across * r->width;
+		}
+		if (f->maximized & FRAME_MAX_VERTICAL) {
+			r->y = cur.y;
+		}
+		view_maximize(view, 0);
+	} else if (mode == TINYWL_CURSOR_RESIZE) {
+		if (f->shaded) {
+			/* A shaded window only gets wider or narrower. */
+			edges &= WLR_EDGE_LEFT | WLR_EDGE_RIGHT;
+			if (!edges) {
+				return;
+			}
+		}
+		if (f->maximized) {
+			/* Resizing ends maximise, from the size it is now. */
+			f->maximized = 0;
+			view->impl->set_maximized(view, false, false);
+		}
+	}
 	server->grabbed_view = view;
 	server->cursor_mode = mode;
 
@@ -1566,6 +1814,23 @@ static void xdg_view_get_size_limits(struct view *view, int *min_width,
 	*max_height = cur->max_height;
 }
 
+static void xdg_view_get_target_size(struct view *view, int *width,
+		int *height) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	struct wlr_xdg_surface *base = xv->xdg_toplevel->base;
+	const struct wlr_xdg_toplevel_configure *c = &xv->xdg_toplevel->scheduled;
+	bool pending = base->configure_idle || !wl_list_empty(&base->configure_list);
+	if (pending && c->width > 0 && c->height > 0) {
+		*width = c->width;
+		*height = c->height;
+	} else {
+		struct wlr_box geo;
+		wlr_xdg_surface_get_geometry(base, &geo);
+		*width = geo.width;
+		*height = geo.height;
+	}
+}
+
 static const char *xdg_view_get_app_id(struct view *view) {
 	struct xdg_view *xv = wl_container_of(view, xv, view);
 	return xv->xdg_toplevel->app_id;
@@ -1586,6 +1851,28 @@ static void xdg_view_set_activated(struct view *view, bool activated) {
 	wlr_xdg_toplevel_set_activated(xv->xdg_toplevel, activated);
 }
 
+/* Maximised one way only, the app is told it is tiled on those two
+ * sides, if it is new enough to know about tiling. */
+static void xdg_view_set_maximized(struct view *view, bool horizontal,
+		bool vertical) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	wlr_xdg_toplevel_set_maximized(xv->xdg_toplevel, horizontal && vertical);
+	if (wl_resource_get_version(xv->xdg_toplevel->resource) >=
+			XDG_TOPLEVEL_STATE_TILED_LEFT_SINCE_VERSION) {
+		uint32_t edges = 0;
+		if (horizontal != vertical) {
+			edges = horizontal ? WLR_EDGE_LEFT | WLR_EDGE_RIGHT :
+				WLR_EDGE_TOP | WLR_EDGE_BOTTOM;
+		}
+		wlr_xdg_toplevel_set_tiled(xv->xdg_toplevel, edges);
+	}
+}
+
+static void xdg_view_set_fullscreen(struct view *view, bool fullscreen) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	wlr_xdg_toplevel_set_fullscreen(xv->xdg_toplevel, fullscreen);
+}
+
 static void xdg_view_close(struct view *view) {
 	struct xdg_view *xv = wl_container_of(view, xv, view);
 	wlr_xdg_toplevel_send_close(xv->xdg_toplevel);
@@ -1595,10 +1882,13 @@ static const struct view_impl xdg_view_impl = {
 	.surface = xdg_view_surface,
 	.get_geometry = xdg_view_get_geometry,
 	.get_size_limits = xdg_view_get_size_limits,
+	.get_target_size = xdg_view_get_target_size,
 	.get_title = xdg_view_get_title,
 	.get_app_id = xdg_view_get_app_id,
 	.set_size = xdg_view_set_size,
 	.set_activated = xdg_view_set_activated,
+	.set_maximized = xdg_view_set_maximized,
+	.set_fullscreen = xdg_view_set_fullscreen,
 	.close = xdg_view_close,
 };
 
@@ -1719,6 +2009,13 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	view->mapped = true;
 	frame_set_scale(view->frame, frame_scale(server));
 	frame_update(view->frame);
+	/* States the app asked for before it was shown. */
+	if (xv->xdg_toplevel->requested.fullscreen) {
+		view_set_fullscreen(view, true);
+	}
+	if (xv->xdg_toplevel->requested.maximized) {
+		view_maximize(view, FRAME_MAX_HORIZONTAL | FRAME_MAX_VERTICAL);
+	}
 	/* focus_view puts it at the front of the list, after unfocusing the
 	 * window that was there. */
 	focus_view(view);
@@ -1756,8 +2053,12 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	wl_list_remove(&view->link);
 	wl_list_init(&view->link);
 
-	/* Give focus to the window that is now on top, if there is one. */
-	focus_view(focused_view(server));
+	/* Give focus to the window that is now on top, if there is one and
+	 * it isn't iconified. */
+	struct view *next = focused_view(server);
+	if (next && !next->frame->iconified) {
+		focus_view(next);
+	}
 }
 
 static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
@@ -1782,6 +2083,7 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
 	wl_list_remove(&xv->request_resize.link);
 	wl_list_remove(&xv->request_maximize.link);
 	wl_list_remove(&xv->request_fullscreen.link);
+	wl_list_remove(&xv->request_minimize.link);
 	wl_list_remove(&xv->set_title.link);
 	/* The decoration objects may outlive the window: stop listening. */
 	if (xv->decoration) {
@@ -1829,6 +2131,12 @@ static void xdg_toplevel_request_maximize(
 	 * to conform to xdg-shell protocol we still must send a configure.
 	 * wlr_xdg_surface_schedule_configure() is used to send an empty reply. */
 	struct xdg_view *xv = wl_container_of(listener, xv, request_maximize);
+	if (xv->view.mapped) {
+		view_maximize(&xv->view, xv->xdg_toplevel->requested.maximized ?
+			FRAME_MAX_HORIZONTAL | FRAME_MAX_VERTICAL : 0);
+	}
+	/* Before it is shown, the request is kept and applied at map. Either
+	 * way the protocol wants an answer. */
 	if (xv->xdg_toplevel->base->initialized) {
 		wlr_xdg_surface_schedule_configure(xv->xdg_toplevel->base);
 	}
@@ -1838,9 +2146,19 @@ static void xdg_toplevel_request_fullscreen(
 		struct wl_listener *listener, void *data) {
 	/* Just as with request_maximize, we must send a configure here. */
 	struct xdg_view *xv = wl_container_of(listener, xv, request_fullscreen);
+	if (xv->view.mapped) {
+		view_set_fullscreen(&xv->view,
+			xv->xdg_toplevel->requested.fullscreen);
+	}
 	if (xv->xdg_toplevel->base->initialized) {
 		wlr_xdg_surface_schedule_configure(xv->xdg_toplevel->base);
 	}
+}
+
+static void xdg_toplevel_request_minimize(
+		struct wl_listener *listener, void *data) {
+	struct xdg_view *xv = wl_container_of(listener, xv, request_minimize);
+	view_iconify(&xv->view);
 }
 
 static void xdg_toplevel_set_title(struct wl_listener *listener, void *data) {
@@ -1881,7 +2199,8 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	view->server = server;
 	view->id = ++server->last_view_id;
 	wl_list_init(&view->link);
-	struct frame *frame = frame_create(server->view_tree, view, server->theme);
+	struct frame *frame = frame_create(server->layers[FRAME_LAYER_NORMAL],
+		view, server->theme);
 	xv->xdg_toplevel = xdg_surface->toplevel;
 	view->content = wlr_scene_xdg_surface_create(frame->tree, xdg_surface);
 	xdg_surface->data = view->content;
@@ -1908,6 +2227,9 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	xv->request_fullscreen.notify = xdg_toplevel_request_fullscreen;
 	wl_signal_add(&xdg_toplevel->events.request_fullscreen,
 		&xv->request_fullscreen);
+	xv->request_minimize.notify = xdg_toplevel_request_minimize;
+	wl_signal_add(&xdg_toplevel->events.request_minimize,
+		&xv->request_minimize);
 	xv->set_title.notify = xdg_toplevel_set_title;
 	wl_signal_add(&xdg_toplevel->events.set_title, &xv->set_title);
 }
@@ -2012,6 +2334,9 @@ static int reconfigure(struct trinitywm_server *server) {
 	struct view *view;
 	wl_list_for_each(view, &server->views, link) {
 		frame_set_theme(view->frame, theme);
+		if (view->frame->maximized) {
+			apply_geometry(view); /* the border may have changed */
+		}
 	}
 	theme_destroy(old);
 	return 0;
@@ -2065,9 +2390,32 @@ static void handle_ctl(void *data, const char *request,
 		struct view *focused = focused_view(server);
 		struct view *view;
 		wl_list_for_each(view, &server->views, link) {
-			char app_id[256], title[512];
-			ctl_printf(reply, "%u\t%s\t%s\t%s\n", view->id,
-				view == focused ? "focused" : "-",
+			char app_id[256], title[512], states[96] = "";
+			const struct frame *f = view->frame;
+			const char *names[] = {
+				f->maximized == (FRAME_MAX_HORIZONTAL | FRAME_MAX_VERTICAL) ?
+					"maximized" : f->maximized == FRAME_MAX_HORIZONTAL ?
+					"maximizedhorizontal" : f->maximized ?
+					"maximizedvertical" : NULL,
+				f->fullscreen ? "fullscreen" : NULL,
+				f->shaded ? "shaded" : NULL,
+				f->iconified ? "iconified" : NULL,
+				f->sticky ? "omnipresent" : NULL,
+				f->layer == FRAME_LAYER_ABOVE ? "above" :
+					f->layer == FRAME_LAYER_BELOW ? "below" : NULL,
+			};
+			for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+				if (names[i]) {
+					size_t n = strlen(states);
+					snprintf(states + n, sizeof(states) - n, "%s%s",
+						n ? "," : "", names[i]);
+				}
+			}
+			struct wlr_box box = view_box(view);
+			ctl_printf(reply, "%u\t%s\t%dx%d+%d+%d\t%s\t%s\t%s\n", view->id,
+				view == focused && !f->iconified ? "focused" : "-",
+				box.width, box.height, box.x, box.y,
+				states[0] ? states : "-",
 				one_line(view->impl->get_app_id(view), app_id, sizeof(app_id)),
 				one_line(view->impl->get_title(view), title, sizeof(title)));
 		}
@@ -2192,6 +2540,9 @@ int main(int argc, char *argv[]) {
 	wl_signal_add(&server.inhibit_mgr->events.new_inhibitor,
 		&server.new_inhibitor);
 	server.view_tree = wlr_scene_tree_create(&server.scene->tree);
+	for (int i = 0; i < FRAME_LAYERS; i++) {
+		server.layers[i] = wlr_scene_tree_create(server.view_tree);
+	}
 	server.overlay_tree = wlr_scene_tree_create(&server.scene->tree);
 	server.chain_popup = popup_create(server.overlay_tree);
 

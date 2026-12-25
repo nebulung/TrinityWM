@@ -25,10 +25,17 @@ struct view_impl {
 	/* 0 means no limit. */
 	void (*get_size_limits)(struct view *view, int *min_width,
 		int *min_height, int *max_width, int *max_height);
+	/* The size the app was last asked to be, while it hasn't drawn it
+	 * yet; otherwise its size now. */
+	void (*get_target_size)(struct view *view, int *width, int *height);
 	const char *(*get_title)(struct view *view);
 	const char *(*get_app_id)(struct view *view);
 	void (*set_size)(struct view *view, int width, int height);
 	void (*set_activated)(struct view *view, bool activated);
+	/* Tell the app it is maximised one or both ways, or fullscreen, so it
+	 * can draw itself to suit. */
+	void (*set_maximized)(struct view *view, bool horizontal, bool vertical);
+	void (*set_fullscreen)(struct view *view, bool fullscreen);
 	void (*close)(struct view *view);
 };
 

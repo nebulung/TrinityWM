@@ -481,6 +481,7 @@ static const char defaults[] =
 	"    Press { Left = \"Focus; Raise\"  Middle = \"Focus; Raise\"\n"
 	"            Right = \"Focus; Raise\" }\n"
 	"    Drag  { Left = \"Move\" }\n"
+	"    DoubleClick { Left = \"ToggleMaximize\" }\n"
 	"  }\n"
 	"  Top    { Press { Left = \"Focus; Raise\" } Drag { Left = \"Resize\" } }\n"
 	"  Bottom { Press { Left = \"Focus; Raise\" } Drag { Left = \"Resize\" } }\n"

@@ -11,7 +11,9 @@
  *   ForEach !focused { Lower }
  *   ForEach { If app_id=foot { Focus; Stop } }; Terminal
  * Conditions are separated by spaces and must all hold; ! turns one round.
- * focused and decorated are yes or no; app_id= and title= take a pattern
+ * focused, decorated, maximized, maximizedhorizontal, maximizedvertical,
+ * iconified, shaded, omnipresent and fullscreen are yes or no; app_id= and
+ * title= take a pattern
  * with * and ?, capitals ignored, quoted if it holds spaces. ForEach runs
  * its { } on every window that meets its conditions, and Else on the rest.
  * Stop ends the whole list, ForEach included.
@@ -41,6 +43,29 @@ enum action_type {
 	ACTION_IF,
 	ACTION_FOREACH,
 	ACTION_STOP,
+	ACTION_ICONIFY,
+	ACTION_MAXIMIZE,        /* value: which axes, ACTION_DIR_* */
+	ACTION_UNMAXIMIZE,
+	ACTION_TOGGLEMAXIMIZE,
+	ACTION_SHADE,
+	ACTION_UNSHADE,
+	ACTION_TOGGLESHADE,
+	ACTION_SHADELOWER,      /* shade, or lower if already shaded */
+	ACTION_UNSHADERAISE,    /* unshade, or raise if not shaded */
+	ACTION_TOGGLEFULLSCREEN,
+	ACTION_TOGGLEOMNIPRESENT,
+	ACTION_TOGGLEALWAYSONTOP,
+	ACTION_TOGGLEALWAYSONBOTTOM,
+	ACTION_SENDTOTOPLAYER,
+	ACTION_SENDTONORMALLAYER,
+	ACTION_SENDTOBOTTOMLAYER,
+};
+
+/* The axes Maximize and its kin work on. */
+enum action_dir {
+	ACTION_DIR_HORIZONTAL = 1,
+	ACTION_DIR_VERTICAL = 2,
+	ACTION_DIR_BOTH = 3,
 };
 
 enum action_query_type {
@@ -48,6 +73,13 @@ enum action_query_type {
 	QUERY_DECORATED,
 	QUERY_APP_ID,
 	QUERY_TITLE,
+	QUERY_MAXIMIZED,            /* both ways */
+	QUERY_MAXIMIZEDHORIZONTAL,
+	QUERY_MAXIMIZEDVERTICAL,
+	QUERY_ICONIFIED,
+	QUERY_SHADED,
+	QUERY_OMNIPRESENT,
+	QUERY_FULLSCREEN,
 };
 
 struct action_query {
@@ -59,6 +91,8 @@ struct action_query {
 /* What If and ForEach test a window by. */
 struct action_window {
 	bool focused, decorated;
+	bool maximized_horizontal, maximized_vertical;
+	bool iconified, shaded, omnipresent, fullscreen;
 	const char *app_id, *title; /* may be NULL */
 };
 
@@ -75,6 +109,7 @@ struct action_list;
 struct action {
 	enum action_type type;
 	char *arg; /* NULL when the action takes none */
+	int value; /* Maximize and its kin: enum action_dir */
 	/* If and ForEach: */
 	struct action_query *queries;
 	size_t nqueries;
