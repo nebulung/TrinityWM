@@ -12,6 +12,9 @@ wlroots = dependency('wlroots', version: ['>=0.17.0', '<0.18.0'])
 wayland_server = dependency('wayland-server')
 xkbcommon = dependency('xkbcommon')
 wayland_protocols = dependency('wayland-protocols')
+cairo = dependency('cairo')
+libdrm = dependency('libdrm')
+m = meson.get_compiler('c').find_library('m')
 
 wayland_scanner = find_program(
   dependency('wayland-scanner', native: true).get_variable('wayland_scanner'),
@@ -26,13 +29,15 @@ xdg_shell_header = custom_target('xdg-shell-protocol.h',
 )
 
 conf_lib = static_library('conf', 'src/conf.c')
+theme_lib = static_library('theme', 'src/theme.c',
+  dependencies: [cairo, m], link_with: conf_lib)
 settings_lib = static_library('settings', 'src/settings.c',
   dependencies: xkbcommon, link_with: conf_lib)
 
 executable('trinitywm',
-  ['src/trinitywm.c', xdg_shell_header],
-  dependencies: [wlroots, wayland_server, xkbcommon],
-  link_with: [conf_lib, settings_lib],
+  ['src/trinitywm.c', 'src/frame.c', xdg_shell_header],
+  dependencies: [wlroots, wayland_server, xkbcommon, cairo, libdrm, m],
+  link_with: [conf_lib, settings_lib, theme_lib],
   install: true,
 )
 

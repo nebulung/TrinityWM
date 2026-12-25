@@ -55,13 +55,18 @@
 #include <wlr/types/wlr_pointer.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
 #include "conf.h"
+#include "frame.h"
 #include "settings.h"
+#include "theme.h"
+#include "view.h"
 
 _Static_assert(SETTINGS_MOD_SHIFT == WLR_MODIFIER_SHIFT &&
 	SETTINGS_MOD_CTRL == WLR_MODIFIER_CTRL &&
@@ -86,7 +91,17 @@ struct trinitywm_server {
 
 	struct wlr_xdg_shell *xdg_shell;
 	struct wl_listener new_xdg_surface;
-	struct wl_list toplevels;
+	struct wl_list views; /* mapped views, front (focused) first */
+
+	/* Decorations: xdg-decoration, and KDE's older protocol that some GTK3
+	 * and Qt apps use instead. */
+	struct wlr_xdg_decoration_manager_v1 *xdg_decoration_mgr;
+	struct wl_listener new_xdg_decoration;
+	struct wlr_server_decoration_manager *kde_decoration_mgr;
+	struct wl_listener new_kde_decoration;
+
+	struct theme *theme;
+	int next_x, next_y; /* where the next new window opens */
 
 	struct wlr_cursor *cursor;
 	struct wlr_xcursor_manager *cursor_mgr;
@@ -102,7 +117,7 @@ struct trinitywm_server {
 	struct wl_listener request_set_selection;
 	struct wl_list keyboards;
 	enum trinitywm_cursor_mode cursor_mode;
-	struct trinitywm_toplevel *grabbed_toplevel;
+	struct view *grabbed_view;
 	double grab_x, grab_y;
 	struct wlr_box grab_geobox;
 	uint32_t resize_edges;
@@ -126,18 +141,27 @@ struct trinitywm_output {
 	struct wl_listener destroy;
 };
 
-struct trinitywm_toplevel {
-	struct wl_list link;
-	struct trinitywm_server *server;
+/* An xdg-shell window: the view functions below, and its listeners. */
+struct xdg_view {
+	struct view view;
 	struct wlr_xdg_toplevel *xdg_toplevel;
-	struct wlr_scene_tree *scene_tree;
 	struct wl_listener map;
 	struct wl_listener unmap;
+	struct wl_listener commit;
 	struct wl_listener destroy;
 	struct wl_listener request_move;
 	struct wl_listener request_resize;
 	struct wl_listener request_maximize;
 	struct wl_listener request_fullscreen;
+
+	/* What the app asked for through xdg-decoration, if anything. */
+	struct wlr_xdg_toplevel_decoration_v1 *decoration;
+	struct wl_listener decoration_request_mode;
+	struct wl_listener decoration_destroy;
+	/* Its KDE server-decoration object, if it made one. */
+	struct wlr_server_decoration *kde_decoration;
+	struct wl_listener kde_decoration_mode;
+	struct wl_listener kde_decoration_destroy;
 };
 
 struct trinitywm_keyboard {
@@ -150,46 +174,57 @@ struct trinitywm_keyboard {
 	struct wl_listener destroy;
 };
 
-static void focus_toplevel(struct trinitywm_toplevel *toplevel, struct wlr_surface *surface) {
+static void focus_view(struct view *view) {
 	/* Note: this function only deals with keyboard focus. */
-	if (toplevel == NULL) {
+	if (view == NULL) {
 		return;
 	}
-	struct trinitywm_server *server = toplevel->server;
+	struct trinitywm_server *server = view->server;
 	struct wlr_seat *seat = server->seat;
-	struct wlr_surface *prev_surface = seat->keyboard_state.focused_surface;
-	if (prev_surface == surface) {
-		/* Don't re-focus an already focused surface. */
-		return;
-	}
-	if (prev_surface) {
-		/*
-		 * Deactivate the previously focused surface. This lets the client know
-		 * it no longer has focus and the client will repaint accordingly, e.g.
-		 * stop displaying a caret.
-		 */
-		struct wlr_xdg_toplevel *prev_toplevel =
-			wlr_xdg_toplevel_try_from_wlr_surface(prev_surface);
-		if (prev_toplevel != NULL) {
-			wlr_xdg_toplevel_set_activated(prev_toplevel, false);
+	struct wlr_surface *surface = view->impl->surface(view);
+	if (!wl_list_empty(&server->views)) {
+		struct view *prev = wl_container_of(server->views.next, prev, link);
+		if (prev == view &&
+				seat->keyboard_state.focused_surface == surface) {
+			/* Don't re-focus an already focused view. */
+			return;
+		}
+		if (prev != view) {
+			/*
+			 * Deactivate the previously focused view. This lets the client
+			 * know it no longer has focus and the client will repaint
+			 * accordingly, e.g. stop displaying a caret.
+			 */
+			prev->impl->set_activated(prev, false);
+			frame_set_focused(prev->frame, false);
 		}
 	}
 	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(seat);
-	/* Move the toplevel to the front */
-	wlr_scene_node_raise_to_top(&toplevel->scene_tree->node);
-	wl_list_remove(&toplevel->link);
-	wl_list_insert(&server->toplevels, &toplevel->link);
-	/* Activate the new surface */
-	wlr_xdg_toplevel_set_activated(toplevel->xdg_toplevel, true);
+	/* Move the view's frame to the front */
+	wlr_scene_node_raise_to_top(&view->frame->tree->node);
+	wl_list_remove(&view->link);
+	wl_list_insert(&server->views, &view->link);
+	/* Activate the new view */
+	view->impl->set_activated(view, true);
+	frame_set_focused(view->frame, true);
 	/*
 	 * Tell the seat to have the keyboard enter this surface. wlroots will keep
 	 * track of this and automatically send key events to the appropriate
 	 * clients without additional work on your part.
 	 */
 	if (keyboard != NULL) {
-		wlr_seat_keyboard_notify_enter(seat, toplevel->xdg_toplevel->base->surface,
+		wlr_seat_keyboard_notify_enter(seat, surface,
 			keyboard->keycodes, keyboard->num_keycodes, &keyboard->modifiers);
 	}
+}
+
+/* The focused view, which is always at the front of the list, or NULL. */
+static struct view *focused_view(struct trinitywm_server *server) {
+	if (wl_list_empty(&server->views)) {
+		return NULL;
+	}
+	struct view *view = wl_container_of(server->views.next, view, link);
+	return view;
 }
 
 static void keyboard_handle_modifiers(
@@ -242,11 +277,9 @@ static void run_action(struct trinitywm_server *server,
 		spawn(binding->command);
 		break;
 	case ACTION_CLOSE:
-		/* The focused window is always at the front of the list. */
-		if (!wl_list_empty(&server->toplevels)) {
-			struct trinitywm_toplevel *focused =
-				wl_container_of(server->toplevels.next, focused, link);
-			wlr_xdg_toplevel_send_close(focused->xdg_toplevel);
+		if (focused_view(server)) {
+			struct view *view = focused_view(server);
+			view->impl->close(view);
 		}
 		break;
 	case ACTION_QUIT:
@@ -429,47 +462,75 @@ static void seat_request_set_selection(struct wl_listener *listener, void *data)
 	wlr_seat_set_selection(server->seat, event->source, event->serial);
 }
 
-static struct trinitywm_toplevel *desktop_toplevel_at(
-		struct trinitywm_server *server, double lx, double ly,
+/* What is under the pointer at lx, ly: the view whose frame holds it, and
+ * the app's own surface if the pointer is over one rather than the frame. */
+static struct view *view_at(struct trinitywm_server *server, double lx,
+		double ly, struct wlr_scene_node **node_out,
 		struct wlr_surface **surface, double *sx, double *sy) {
-	/* This returns the topmost node in the scene at the given layout coords.
-	 * We only care about surface nodes as we are specifically looking for a
-	 * surface in the surface tree of a trinitywm_toplevel. */
+	*surface = NULL;
 	struct wlr_scene_node *node = wlr_scene_node_at(
 		&server->scene->tree.node, lx, ly, sx, sy);
-	if (node == NULL || node->type != WLR_SCENE_NODE_BUFFER) {
+	if (node_out) {
+		*node_out = node;
+	}
+	if (node == NULL) {
 		return NULL;
 	}
-	struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
-	struct wlr_scene_surface *scene_surface =
-		wlr_scene_surface_try_from_buffer(scene_buffer);
-	if (!scene_surface) {
-		return NULL;
+	if (node->type == WLR_SCENE_NODE_BUFFER) {
+		struct wlr_scene_surface *scene_surface =
+			wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node));
+		if (scene_surface) {
+			*surface = scene_surface->surface;
+		}
 	}
-
-	*surface = scene_surface->surface;
-	/* Find the node corresponding to the trinitywm_toplevel at the root of this
-	 * surface tree, it is the only one for which we set the data field. */
+	/* Walk up to the frame's tree, the only tree whose data we set. */
 	struct wlr_scene_tree *tree = node->parent;
 	while (tree != NULL && tree->node.data == NULL) {
 		tree = tree->node.parent;
 	}
-	return tree->node.data;
+	if (tree == NULL) {
+		return NULL;
+	}
+	struct frame *frame = tree->node.data;
+	return frame->view;
 }
 
 static void reset_cursor_mode(struct trinitywm_server *server) {
 	/* Reset the cursor mode to passthrough. */
 	server->cursor_mode = TINYWL_CURSOR_PASSTHROUGH;
-	server->grabbed_toplevel = NULL;
+	server->grabbed_view = NULL;
 	server->grab_button = 0;
 }
 
 static void process_cursor_move(struct trinitywm_server *server, uint32_t time) {
-	/* Move the grabbed toplevel to the new position. */
-	struct trinitywm_toplevel *toplevel = server->grabbed_toplevel;
-	wlr_scene_node_set_position(&toplevel->scene_tree->node,
+	/* Move the grabbed view's frame to the new position. */
+	frame_set_position(server->grabbed_view->frame,
 		server->cursor->x - server->grab_x,
 		server->cursor->y - server->grab_y);
+}
+
+/* The smallest and largest size this view may be resized to: the app's own
+ * limits (0 means none), and the theme's MinimumSize while it has a frame.
+ * An app whose largest size is smaller than the theme's minimum gets it. */
+static void view_size_limits(struct view *view, int *min_w, int *min_h,
+		int *max_w, int *max_h) {
+	view->impl->get_size_limits(view, min_w, min_h, max_w, max_h);
+	if (view->frame->decorated) {
+		const struct theme *theme = view->frame->theme;
+		int tw = theme->min_width, th = theme->min_height;
+		if (*max_w > 0 && *max_w < tw) {
+			tw = *max_w;
+		}
+		if (*max_h > 0 && *max_h < th) {
+			th = *max_h;
+		}
+		if (*min_w < tw) {
+			*min_w = tw;
+		}
+		if (*min_h < th) {
+			*min_h = th;
+		}
+	}
 }
 
 static int clamp_size(int size, int min, int max) {
@@ -482,18 +543,28 @@ static int clamp_size(int size, int min, int max) {
 	return size < 1 ? 1 : size;
 }
 
+/* The window's own box, without its frame, in layout coordinates. */
+static struct wlr_box view_box(struct view *view) {
+	struct wlr_box geo;
+	view->impl->get_geometry(view, &geo);
+	struct theme_box b = frame_border(view->frame);
+	int x, y;
+	frame_get_position(view->frame, &x, &y);
+	return (struct wlr_box){x + b.left, y + b.top, geo.width, geo.height};
+}
+
 static void process_cursor_resize(struct trinitywm_server *server, uint32_t time) {
 	/*
-	 * Resizing the grabbed toplevel can be a little bit complicated, because we
+	 * Resizing the grabbed view can be a little bit complicated, because we
 	 * could be resizing from any corner or edge. This not only resizes the
-	 * toplevel on one or two axes, but can also move the toplevel if you resize
+	 * view on one or two axes, but can also move the view if you resize
 	 * from the top or left edges (or top-left corner).
 	 *
 	 * Note that some shortcuts are taken here. In a more fleshed-out
 	 * compositor, you'd wait for the client to prepare a buffer at the new
 	 * size, then commit any movement that was prepared.
 	 */
-	struct trinitywm_toplevel *toplevel = server->grabbed_toplevel;
+	struct view *view = server->grabbed_view;
 	double border_x = server->cursor->x - server->grab_x;
 	double border_y = server->cursor->y - server->grab_y;
 	int new_left = server->grab_geobox.x;
@@ -524,11 +595,12 @@ static void process_cursor_resize(struct trinitywm_server *server, uint32_t time
 		}
 	}
 
-	/* Respect the size limits the app has set (0 means no limit). Keep the
-	 * edge that is not being dragged fixed. */
-	struct wlr_xdg_toplevel_state *cur = &toplevel->xdg_toplevel->current;
-	int w = clamp_size(new_right - new_left, cur->min_width, cur->max_width);
-	int h = clamp_size(new_bottom - new_top, cur->min_height, cur->max_height);
+	/* Respect the size limits. Keep the edge that is not being dragged
+	 * fixed. */
+	int min_w, min_h, max_w, max_h;
+	view_size_limits(view, &min_w, &min_h, &max_w, &max_h);
+	int w = clamp_size(new_right - new_left, min_w, max_w);
+	int h = clamp_size(new_bottom - new_top, min_h, max_h);
 	if (server->resize_edges & WLR_EDGE_LEFT) {
 		new_left = new_right - w;
 	} else {
@@ -540,14 +612,9 @@ static void process_cursor_resize(struct trinitywm_server *server, uint32_t time
 		new_bottom = new_top + h;
 	}
 
-	struct wlr_box geo_box;
-	wlr_xdg_surface_get_geometry(toplevel->xdg_toplevel->base, &geo_box);
-	wlr_scene_node_set_position(&toplevel->scene_tree->node,
-		new_left - geo_box.x, new_top - geo_box.y);
-
-	int new_width = new_right - new_left;
-	int new_height = new_bottom - new_top;
-	wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel, new_width, new_height);
+	struct theme_box b = frame_border(view->frame);
+	frame_set_position(view->frame, new_left - b.left, new_top - b.top);
+	view->impl->set_size(view, new_right - new_left, new_bottom - new_top);
 }
 
 static void process_cursor_motion(struct trinitywm_server *server, uint32_t time) {
@@ -560,16 +627,16 @@ static void process_cursor_motion(struct trinitywm_server *server, uint32_t time
 		return;
 	}
 
-	/* Otherwise, find the toplevel under the pointer and send the event along. */
+	/* Otherwise, find the view under the pointer and send the event along. */
 	double sx, sy;
 	struct wlr_seat *seat = server->seat;
 	struct wlr_surface *surface = NULL;
-	struct trinitywm_toplevel *toplevel = desktop_toplevel_at(server,
-			server->cursor->x, server->cursor->y, &surface, &sx, &sy);
-	if (!toplevel) {
-		/* If there's no toplevel under the cursor, set the cursor image to a
-		 * default. This is what makes the cursor image appear when you move it
-		 * around the screen, not over any toplevels. */
+	view_at(server, server->cursor->x, server->cursor->y, NULL,
+		&surface, &sx, &sy);
+	if (!surface) {
+		/* Over the desktop or a frame: show the default cursor image. This is
+		 * what makes the cursor image appear when you move it around the
+		 * screen, not over any app. */
 		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
 	}
 	if (surface) {
@@ -625,16 +692,16 @@ static void server_cursor_motion_absolute(
 	process_cursor_motion(server, event->time_msec);
 }
 
-static void start_grab(struct trinitywm_toplevel *toplevel,
-		enum trinitywm_cursor_mode mode, uint32_t edges);
+static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
+	uint32_t edges);
+static void update_frame_scales(struct trinitywm_server *server);
 
 /* A Mod+drag binding pressed over a window starts moving or resizing it.
  * Returns true if it did, and the click must not reach the client. */
 static bool start_binding_grab(struct trinitywm_server *server,
-		struct wlr_pointer_button_event *event,
-		struct trinitywm_toplevel *toplevel, struct wlr_surface *surface) {
+		struct wlr_pointer_button_event *event, struct view *view) {
 	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(server->seat);
-	if (!toplevel || !keyboard || server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
+	if (!view || !keyboard || server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
 		return false;
 	}
 	const struct mouse_binding *binding = settings_find_button(&server->settings,
@@ -642,18 +709,17 @@ static bool start_binding_grab(struct trinitywm_server *server,
 	if (!binding) {
 		return false;
 	}
-	focus_toplevel(toplevel, surface);
+	focus_view(view);
 	if (binding->action == ACTION_MOVE) {
-		start_grab(toplevel, TINYWL_CURSOR_MOVE, 0);
+		start_grab(view, TINYWL_CURSOR_MOVE, 0);
 	} else {
 		/* Resize from the corner nearest the pointer. */
-		struct wlr_box geo;
-		wlr_xdg_surface_get_geometry(toplevel->xdg_toplevel->base, &geo);
-		double mid_x = toplevel->scene_tree->node.x + geo.x + geo.width / 2.0;
-		double mid_y = toplevel->scene_tree->node.y + geo.y + geo.height / 2.0;
+		struct wlr_box box = view_box(view);
+		double mid_x = box.x + box.width / 2.0;
+		double mid_y = box.y + box.height / 2.0;
 		uint32_t edges = (server->cursor->x < mid_x ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT) |
 			(server->cursor->y < mid_y ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM);
-		start_grab(toplevel, TINYWL_CURSOR_RESIZE, edges);
+		start_grab(view, TINYWL_CURSOR_RESIZE, edges);
 	}
 	server->grab_button = event->button;
 	return true;
@@ -667,11 +733,11 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 	struct wlr_pointer_button_event *event = data;
 	double sx, sy;
 	struct wlr_surface *surface = NULL;
-	struct trinitywm_toplevel *toplevel = desktop_toplevel_at(server,
-			server->cursor->x, server->cursor->y, &surface, &sx, &sy);
+	struct view *view = view_at(server, server->cursor->x, server->cursor->y,
+		NULL, &surface, &sx, &sy);
 
-	/* During a Mod+drag grab no button reaches the client; releasing the
-	 * grab's button ends it. */
+	/* During a grab TrinityWM started, no button reaches the client;
+	 * releasing the grab's button ends it. */
 	if (server->grab_button) {
 		if (event->state == WLR_BUTTON_RELEASED &&
 				event->button == server->grab_button) {
@@ -680,7 +746,7 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 		return;
 	}
 	if (event->state == WLR_BUTTON_PRESSED &&
-			start_binding_grab(server, event, toplevel, surface)) {
+			start_binding_grab(server, event, view)) {
 		return;
 	}
 
@@ -691,8 +757,8 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 		/* If you released any buttons, we exit interactive move/resize mode. */
 		reset_cursor_mode(server);
 	} else {
-		/* Focus that client if the button was _pressed_ */
-		focus_toplevel(toplevel, surface);
+		/* Focus that view if the button was _pressed_ */
+		focus_view(view);
 	}
 }
 
@@ -752,7 +818,9 @@ static void output_destroy(struct wl_listener *listener, void *data) {
 	wl_list_remove(&output->request_state.link);
 	wl_list_remove(&output->destroy.link);
 	wl_list_remove(&output->link);
+	struct trinitywm_server *server = output->server;
 	free(output);
+	update_frame_scales(server);
 }
 
 static void server_new_output(struct wl_listener *listener, void *data) {
@@ -817,94 +885,294 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 		wlr_output);
 	struct wlr_scene_output *scene_output = wlr_scene_output_create(server->scene, wlr_output);
 	wlr_scene_output_layout_add_output(server->scene_layout, l_output, scene_output);
+	update_frame_scales(server);
 }
 
-static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
-	/* Called when the surface is mapped, or ready to display on-screen. */
-	struct trinitywm_toplevel *toplevel = wl_container_of(listener, toplevel, map);
-
-	wl_list_insert(&toplevel->server->toplevels, &toplevel->link);
-
-	focus_toplevel(toplevel, toplevel->xdg_toplevel->base->surface);
-}
-
-static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
-	/* Called when the surface is unmapped, and should no longer be shown. */
-	struct trinitywm_toplevel *toplevel = wl_container_of(listener, toplevel, unmap);
-
-	/* Reset the cursor mode if the grabbed toplevel was unmapped. */
-	if (toplevel == toplevel->server->grabbed_toplevel) {
-		reset_cursor_mode(toplevel->server);
-	}
-
-	wl_list_remove(&toplevel->link);
-
-	/* Give focus to the window that is now on top, if there is one. */
-	struct trinitywm_server *server = toplevel->server;
-	if (!wl_list_empty(&server->toplevels)) {
-		struct trinitywm_toplevel *next =
-			wl_container_of(server->toplevels.next, next, link);
-		focus_toplevel(next, next->xdg_toplevel->base->surface);
-	}
-}
-
-static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
-	/* Called when the xdg_toplevel is destroyed. */
-	struct trinitywm_toplevel *toplevel = wl_container_of(listener, toplevel, destroy);
-
-	wl_list_remove(&toplevel->map.link);
-	wl_list_remove(&toplevel->unmap.link);
-	wl_list_remove(&toplevel->destroy.link);
-	wl_list_remove(&toplevel->request_move.link);
-	wl_list_remove(&toplevel->request_resize.link);
-	wl_list_remove(&toplevel->request_maximize.link);
-	wl_list_remove(&toplevel->request_fullscreen.link);
-
-	free(toplevel);
-}
-
-static void begin_interactive(struct trinitywm_toplevel *toplevel,
+static void begin_interactive(struct view *view,
 		enum trinitywm_cursor_mode mode, uint32_t edges) {
 	/* This function sets up an interactive move or resize operation, where the
 	 * compositor stops propegating pointer events to clients and instead
 	 * consumes them itself, to move or resize windows. */
-	struct trinitywm_server *server = toplevel->server;
+	struct trinitywm_server *server = view->server;
 	struct wlr_surface *focused_surface =
 		server->seat->pointer_state.focused_surface;
-	if (toplevel->xdg_toplevel->base->surface !=
+	if (focused_surface == NULL || view->impl->surface(view) !=
 			wlr_surface_get_root_surface(focused_surface)) {
 		/* Deny move/resize requests from unfocused clients. */
 		return;
 	}
-	start_grab(toplevel, mode, edges);
+	start_grab(view, mode, edges);
 }
 
-static void start_grab(struct trinitywm_toplevel *toplevel,
-		enum trinitywm_cursor_mode mode, uint32_t edges) {
-	struct trinitywm_server *server = toplevel->server;
-	server->grabbed_toplevel = toplevel;
+static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
+		uint32_t edges) {
+	struct trinitywm_server *server = view->server;
+	server->grabbed_view = view;
 	server->cursor_mode = mode;
 
 	if (mode == TINYWL_CURSOR_MOVE) {
-		server->grab_x = server->cursor->x - toplevel->scene_tree->node.x;
-		server->grab_y = server->cursor->y - toplevel->scene_tree->node.y;
+		int x, y;
+		frame_get_position(view->frame, &x, &y);
+		server->grab_x = server->cursor->x - x;
+		server->grab_y = server->cursor->y - y;
 	} else {
-		struct wlr_box geo_box;
-		wlr_xdg_surface_get_geometry(toplevel->xdg_toplevel->base, &geo_box);
-
-		double border_x = (toplevel->scene_tree->node.x + geo_box.x) +
-			((edges & WLR_EDGE_RIGHT) ? geo_box.width : 0);
-		double border_y = (toplevel->scene_tree->node.y + geo_box.y) +
-			((edges & WLR_EDGE_BOTTOM) ? geo_box.height : 0);
+		struct wlr_box box = view_box(view);
+		double border_x = box.x + ((edges & WLR_EDGE_RIGHT) ? box.width : 0);
+		double border_y = box.y + ((edges & WLR_EDGE_BOTTOM) ? box.height : 0);
 		server->grab_x = server->cursor->x - border_x;
 		server->grab_y = server->cursor->y - border_y;
-
-		server->grab_geobox = geo_box;
-		server->grab_geobox.x += toplevel->scene_tree->node.x;
-		server->grab_geobox.y += toplevel->scene_tree->node.y;
-
+		server->grab_geobox = box;
 		server->resize_edges = edges;
 	}
+}
+
+/* The largest scale of any output, so frames stay sharp on all of them. */
+static double frame_scale(struct trinitywm_server *server) {
+	double scale = 1;
+	struct trinitywm_output *output;
+	wl_list_for_each(output, &server->outputs, link) {
+		if (output->wlr_output->scale > scale) {
+			scale = output->wlr_output->scale;
+		}
+	}
+	return scale;
+}
+
+static void update_frame_scales(struct trinitywm_server *server) {
+	double scale = frame_scale(server);
+	struct view *view;
+	wl_list_for_each(view, &server->views, link) {
+		frame_set_scale(view->frame, scale);
+	}
+}
+
+/* ---- xdg-shell windows ------------------------------------------------- */
+
+static struct wlr_surface *xdg_view_surface(struct view *view) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	return xv->xdg_toplevel->base->surface;
+}
+
+static void xdg_view_get_geometry(struct view *view, struct wlr_box *box) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	wlr_xdg_surface_get_geometry(xv->xdg_toplevel->base, box);
+}
+
+static void xdg_view_get_size_limits(struct view *view, int *min_width,
+		int *min_height, int *max_width, int *max_height) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	struct wlr_xdg_toplevel_state *cur = &xv->xdg_toplevel->current;
+	*min_width = cur->min_width;
+	*min_height = cur->min_height;
+	*max_width = cur->max_width;
+	*max_height = cur->max_height;
+}
+
+static const char *xdg_view_get_title(struct view *view) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	return xv->xdg_toplevel->title;
+}
+
+static void xdg_view_set_size(struct view *view, int width, int height) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	wlr_xdg_toplevel_set_size(xv->xdg_toplevel, width, height);
+}
+
+static void xdg_view_set_activated(struct view *view, bool activated) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	wlr_xdg_toplevel_set_activated(xv->xdg_toplevel, activated);
+}
+
+static void xdg_view_close(struct view *view) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	wlr_xdg_toplevel_send_close(xv->xdg_toplevel);
+}
+
+static const struct view_impl xdg_view_impl = {
+	.surface = xdg_view_surface,
+	.get_geometry = xdg_view_get_geometry,
+	.get_size_limits = xdg_view_get_size_limits,
+	.get_title = xdg_view_get_title,
+	.set_size = xdg_view_set_size,
+	.set_activated = xdg_view_set_activated,
+	.close = xdg_view_close,
+};
+
+/*
+ * Decorations. A Wayland app normally draws its own titlebar ("client-side
+ * decorations"). Two protocols let it ask the compositor to draw one
+ * instead: xdg-decoration, and KDE's older server-decoration, which some
+ * GTK3 and Qt apps still use. TrinityWM prefers to draw the frame, but an app
+ * that insists on its own titlebar, or never asks, gets no frame: never two
+ * titlebars.
+ */
+static void xdg_view_update_decoration(struct xdg_view *xv) {
+	bool decorated = false;
+	if (xv->decoration) {
+		/* With xdg-decoration the compositor decides. We say server-side
+		 * unless the app asked for client-side. A configure may only be sent
+		 * once the surface has made its first commit. */
+		enum wlr_xdg_toplevel_decoration_v1_mode mode =
+			xv->decoration->requested_mode ==
+				WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE ?
+			WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE :
+			WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+		if (xv->xdg_toplevel->base->initialized) {
+			wlr_xdg_toplevel_decoration_v1_set_mode(xv->decoration, mode);
+		}
+		decorated = mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+	} else if (xv->kde_decoration) {
+		decorated = xv->kde_decoration->mode ==
+			WLR_SERVER_DECORATION_MANAGER_MODE_SERVER;
+	}
+	frame_set_decorated(xv->view.frame, decorated);
+}
+
+static void xdg_decoration_request_mode(struct wl_listener *listener, void *data) {
+	struct xdg_view *xv = wl_container_of(listener, xv, decoration_request_mode);
+	xdg_view_update_decoration(xv);
+}
+
+static void xdg_decoration_destroy(struct wl_listener *listener, void *data) {
+	struct xdg_view *xv = wl_container_of(listener, xv, decoration_destroy);
+	wl_list_remove(&xv->decoration_request_mode.link);
+	wl_list_remove(&xv->decoration_destroy.link);
+	xv->decoration = NULL;
+	xdg_view_update_decoration(xv);
+}
+
+static void kde_decoration_mode(struct wl_listener *listener, void *data) {
+	struct xdg_view *xv = wl_container_of(listener, xv, kde_decoration_mode);
+	xdg_view_update_decoration(xv);
+}
+
+static void kde_decoration_destroy(struct wl_listener *listener, void *data) {
+	struct xdg_view *xv = wl_container_of(listener, xv, kde_decoration_destroy);
+	wl_list_remove(&xv->kde_decoration_mode.link);
+	wl_list_remove(&xv->kde_decoration_destroy.link);
+	xv->kde_decoration = NULL;
+	xdg_view_update_decoration(xv);
+}
+
+/* The xdg_view of an xdg surface: its data is the view's content tree, which
+ * sits directly in the frame's tree. */
+static struct xdg_view *xdg_view_from_surface(struct wlr_xdg_surface *surface) {
+	if (surface == NULL || surface->role != WLR_XDG_SURFACE_ROLE_TOPLEVEL ||
+			surface->data == NULL) {
+		return NULL;
+	}
+	struct wlr_scene_tree *content = surface->data;
+	struct frame *frame = content->node.parent->node.data;
+	struct xdg_view *xv = wl_container_of(frame->view, xv, view);
+	return xv;
+}
+
+static void server_new_xdg_decoration(struct wl_listener *listener, void *data) {
+	struct wlr_xdg_toplevel_decoration_v1 *decoration = data;
+	struct xdg_view *xv = xdg_view_from_surface(decoration->toplevel->base);
+	if (xv == NULL || xv->decoration) {
+		return;
+	}
+	xv->decoration = decoration;
+	xv->decoration_request_mode.notify = xdg_decoration_request_mode;
+	wl_signal_add(&decoration->events.request_mode, &xv->decoration_request_mode);
+	xv->decoration_destroy.notify = xdg_decoration_destroy;
+	wl_signal_add(&decoration->events.destroy, &xv->decoration_destroy);
+	xdg_view_update_decoration(xv);
+}
+
+static void server_new_kde_decoration(struct wl_listener *listener, void *data) {
+	struct wlr_server_decoration *decoration = data;
+	struct xdg_view *xv = xdg_view_from_surface(
+		wlr_xdg_surface_try_from_wlr_surface(decoration->surface));
+	if (xv == NULL || xv->kde_decoration) {
+		return;
+	}
+	xv->kde_decoration = decoration;
+	xv->kde_decoration_mode.notify = kde_decoration_mode;
+	wl_signal_add(&decoration->events.mode, &xv->kde_decoration_mode);
+	xv->kde_decoration_destroy.notify = kde_decoration_destroy;
+	wl_signal_add(&decoration->events.destroy, &xv->kde_decoration_destroy);
+	xdg_view_update_decoration(xv);
+}
+
+static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
+	/* Called when the surface is mapped, or ready to display on-screen. */
+	struct xdg_view *xv = wl_container_of(listener, xv, map);
+	struct view *view = &xv->view;
+	struct trinitywm_server *server = view->server;
+
+	/* Open each new window a little below and right of the last one. */
+	struct theme_box b = frame_border(view->frame);
+	frame_set_position(view->frame, server->next_x - b.left,
+		server->next_y - b.top);
+	server->next_x += 32;
+	server->next_y += 32;
+	if (server->next_y > 360) {
+		server->next_x = server->next_y = 80;
+	}
+
+	view->mapped = true;
+	wl_list_insert(&server->views, &view->link);
+	frame_set_scale(view->frame, frame_scale(server));
+	frame_update(view->frame);
+	focus_view(view);
+}
+
+static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
+	/* Called when the surface is unmapped, and should no longer be shown. */
+	struct xdg_view *xv = wl_container_of(listener, xv, unmap);
+	struct view *view = &xv->view;
+	struct trinitywm_server *server = view->server;
+
+	/* Reset the cursor mode if the grabbed view was unmapped. */
+	if (view == server->grabbed_view) {
+		reset_cursor_mode(server);
+	}
+
+	view->mapped = false;
+	wl_list_remove(&view->link);
+	wl_list_init(&view->link);
+
+	/* Give focus to the window that is now on top, if there is one. */
+	focus_view(focused_view(server));
+}
+
+static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
+	/* Called every time the app commits a new state, such as a new size. */
+	struct xdg_view *xv = wl_container_of(listener, xv, commit);
+	if (xv->xdg_toplevel->base->initial_commit && xv->decoration) {
+		/* Now that a configure may be sent, answer its decoration request. */
+		xdg_view_update_decoration(xv);
+	}
+	frame_update(xv->view.frame);
+}
+
+static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
+	/* Called when the xdg_toplevel is destroyed. */
+	struct xdg_view *xv = wl_container_of(listener, xv, destroy);
+
+	wl_list_remove(&xv->map.link);
+	wl_list_remove(&xv->unmap.link);
+	wl_list_remove(&xv->commit.link);
+	wl_list_remove(&xv->destroy.link);
+	wl_list_remove(&xv->request_move.link);
+	wl_list_remove(&xv->request_resize.link);
+	wl_list_remove(&xv->request_maximize.link);
+	wl_list_remove(&xv->request_fullscreen.link);
+	/* The decoration objects may outlive the window: stop listening. */
+	if (xv->decoration) {
+		wl_list_remove(&xv->decoration_request_mode.link);
+		wl_list_remove(&xv->decoration_destroy.link);
+	}
+	if (xv->kde_decoration) {
+		wl_list_remove(&xv->kde_decoration_mode.link);
+		wl_list_remove(&xv->kde_decoration_destroy.link);
+	}
+	wl_list_remove(&xv->view.link);
+
+	frame_destroy(xv->view.frame);
+	free(xv);
 }
 
 static void xdg_toplevel_request_move(
@@ -914,8 +1182,8 @@ static void xdg_toplevel_request_move(
 	 * decorations. Note that a more sophisticated compositor should check the
 	 * provided serial against a list of button press serials sent to this
 	 * client, to prevent the client from requesting this whenever they want. */
-	struct trinitywm_toplevel *toplevel = wl_container_of(listener, toplevel, request_move);
-	begin_interactive(toplevel, TINYWL_CURSOR_MOVE, 0);
+	struct xdg_view *xv = wl_container_of(listener, xv, request_move);
+	begin_interactive(&xv->view, TINYWL_CURSOR_MOVE, 0);
 }
 
 static void xdg_toplevel_request_resize(
@@ -926,28 +1194,30 @@ static void xdg_toplevel_request_resize(
 	 * provided serial against a list of button press serials sent to this
 	 * client, to prevent the client from requesting this whenever they want. */
 	struct wlr_xdg_toplevel_resize_event *event = data;
-	struct trinitywm_toplevel *toplevel = wl_container_of(listener, toplevel, request_resize);
-	begin_interactive(toplevel, TINYWL_CURSOR_RESIZE, event->edges);
+	struct xdg_view *xv = wl_container_of(listener, xv, request_resize);
+	begin_interactive(&xv->view, TINYWL_CURSOR_RESIZE, event->edges);
 }
 
 static void xdg_toplevel_request_maximize(
 		struct wl_listener *listener, void *data) {
 	/* This event is raised when a client would like to maximize itself,
 	 * typically because the user clicked on the maximize button on
-	 * client-side decorations. tinywl doesn't support maximization, but
+	 * client-side decorations. TrinityWM doesn't support maximization yet, but
 	 * to conform to xdg-shell protocol we still must send a configure.
 	 * wlr_xdg_surface_schedule_configure() is used to send an empty reply. */
-	struct trinitywm_toplevel *toplevel =
-		wl_container_of(listener, toplevel, request_maximize);
-	wlr_xdg_surface_schedule_configure(toplevel->xdg_toplevel->base);
+	struct xdg_view *xv = wl_container_of(listener, xv, request_maximize);
+	if (xv->xdg_toplevel->base->initialized) {
+		wlr_xdg_surface_schedule_configure(xv->xdg_toplevel->base);
+	}
 }
 
 static void xdg_toplevel_request_fullscreen(
 		struct wl_listener *listener, void *data) {
 	/* Just as with request_maximize, we must send a configure here. */
-	struct trinitywm_toplevel *toplevel =
-		wl_container_of(listener, toplevel, request_fullscreen);
-	wlr_xdg_surface_schedule_configure(toplevel->xdg_toplevel->base);
+	struct xdg_view *xv = wl_container_of(listener, xv, request_fullscreen);
+	if (xv->xdg_toplevel->base->initialized) {
+		wlr_xdg_surface_schedule_configure(xv->xdg_toplevel->base);
+	}
 }
 
 static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
@@ -961,7 +1231,8 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	 * wlroots scene graph provides a helper for this, but to use it we must
 	 * provide the proper parent scene node of the xdg popup. To enable this,
 	 * we always set the user data field of xdg_surfaces to the corresponding
-	 * scene node. */
+	 * scene node. A popup's position is relative to its parent, so it opens
+	 * in the right place whether or not the window has a frame. */
 	if (xdg_surface->role == WLR_XDG_SURFACE_ROLE_POPUP) {
 		struct wlr_xdg_surface *parent =
 			wlr_xdg_surface_try_from_wlr_surface(xdg_surface->popup->parent);
@@ -973,35 +1244,40 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	}
 	assert(xdg_surface->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL);
 
-	/* Allocate a trinitywm_toplevel for this surface */
-	struct trinitywm_toplevel *toplevel = calloc(1, sizeof(*toplevel));
-	toplevel->server = server;
-	toplevel->xdg_toplevel = xdg_surface->toplevel;
-	toplevel->scene_tree = wlr_scene_xdg_surface_create(
-			&toplevel->server->scene->tree, toplevel->xdg_toplevel->base);
-	toplevel->scene_tree->node.data = toplevel;
-	xdg_surface->data = toplevel->scene_tree;
+	/* Allocate an xdg_view for this surface, inside a new frame. The frame
+	 * starts undecorated: the app gets a frame only if it asks for one. */
+	struct xdg_view *xv = calloc(1, sizeof(*xv));
+	struct view *view = &xv->view;
+	view->impl = &xdg_view_impl;
+	view->server = server;
+	wl_list_init(&view->link);
+	struct frame *frame = frame_create(&server->scene->tree, view, server->theme);
+	xv->xdg_toplevel = xdg_surface->toplevel;
+	view->content = wlr_scene_xdg_surface_create(frame->tree, xdg_surface);
+	xdg_surface->data = view->content;
 
 	/* Listen to the various events it can emit */
-	toplevel->map.notify = xdg_toplevel_map;
-	wl_signal_add(&xdg_surface->surface->events.map, &toplevel->map);
-	toplevel->unmap.notify = xdg_toplevel_unmap;
-	wl_signal_add(&xdg_surface->surface->events.unmap, &toplevel->unmap);
-	toplevel->destroy.notify = xdg_toplevel_destroy;
-	wl_signal_add(&xdg_surface->events.destroy, &toplevel->destroy);
+	xv->map.notify = xdg_toplevel_map;
+	wl_signal_add(&xdg_surface->surface->events.map, &xv->map);
+	xv->unmap.notify = xdg_toplevel_unmap;
+	wl_signal_add(&xdg_surface->surface->events.unmap, &xv->unmap);
+	xv->commit.notify = xdg_toplevel_commit;
+	wl_signal_add(&xdg_surface->surface->events.commit, &xv->commit);
+	xv->destroy.notify = xdg_toplevel_destroy;
+	wl_signal_add(&xdg_surface->events.destroy, &xv->destroy);
 
 	/* cotd */
 	struct wlr_xdg_toplevel *xdg_toplevel = xdg_surface->toplevel;
-	toplevel->request_move.notify = xdg_toplevel_request_move;
-	wl_signal_add(&xdg_toplevel->events.request_move, &toplevel->request_move);
-	toplevel->request_resize.notify = xdg_toplevel_request_resize;
-	wl_signal_add(&xdg_toplevel->events.request_resize, &toplevel->request_resize);
-	toplevel->request_maximize.notify = xdg_toplevel_request_maximize;
+	xv->request_move.notify = xdg_toplevel_request_move;
+	wl_signal_add(&xdg_toplevel->events.request_move, &xv->request_move);
+	xv->request_resize.notify = xdg_toplevel_request_resize;
+	wl_signal_add(&xdg_toplevel->events.request_resize, &xv->request_resize);
+	xv->request_maximize.notify = xdg_toplevel_request_maximize;
 	wl_signal_add(&xdg_toplevel->events.request_maximize,
-		&toplevel->request_maximize);
-	toplevel->request_fullscreen.notify = xdg_toplevel_request_fullscreen;
+		&xv->request_maximize);
+	xv->request_fullscreen.notify = xdg_toplevel_request_fullscreen;
 	wl_signal_add(&xdg_toplevel->events.request_fullscreen,
-		&toplevel->request_fullscreen);
+		&xv->request_fullscreen);
 }
 
 static void log_conf_warning(void *data, const char *name, int line,
@@ -1069,6 +1345,7 @@ int main(int argc, char *argv[]) {
 
 	struct trinitywm_server server = {0};
 	load_settings(&server.settings, config_path);
+	server.theme = theme_builtin();
 	/* The Wayland display is managed by libwayland. It handles accepting
 	 * clients from the Unix socket, manging Wayland globals, and so on. */
 	server.wl_display = wl_display_create();
@@ -1139,11 +1416,27 @@ int main(int argc, char *argv[]) {
 	 * used for application windows. For more detail on shells, refer to
 	 * https://drewdevault.com/2018/07/29/Wayland-shells.html.
 	 */
-	wl_list_init(&server.toplevels);
+	wl_list_init(&server.views);
+	server.next_x = server.next_y = 80;
 	server.xdg_shell = wlr_xdg_shell_create(server.wl_display, 3);
 	server.new_xdg_surface.notify = server_new_xdg_surface;
 	wl_signal_add(&server.xdg_shell->events.new_surface,
 			&server.new_xdg_surface);
+
+	/* Offer both decoration protocols. KDE's starts every window as
+	 * server-side, which GTK3 apps read as an offer to draw their frame. */
+	server.xdg_decoration_mgr =
+		wlr_xdg_decoration_manager_v1_create(server.wl_display);
+	server.new_xdg_decoration.notify = server_new_xdg_decoration;
+	wl_signal_add(&server.xdg_decoration_mgr->events.new_toplevel_decoration,
+		&server.new_xdg_decoration);
+	server.kde_decoration_mgr =
+		wlr_server_decoration_manager_create(server.wl_display);
+	wlr_server_decoration_manager_set_default_mode(server.kde_decoration_mgr,
+		WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
+	server.new_kde_decoration.notify = server_new_kde_decoration;
+	wl_signal_add(&server.kde_decoration_mgr->events.new_decoration,
+		&server.new_kde_decoration);
 
 	/*
 	 * Creates a cursor, which is a wlroots utility for tracking the cursor
@@ -1235,5 +1528,6 @@ int main(int argc, char *argv[]) {
 	wlr_output_layout_destroy(server.output_layout);
 	wl_display_destroy(server.wl_display);
 	settings_finish(&server.settings);
+	theme_destroy(server.theme);
 	return 0;
 }

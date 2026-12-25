@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* A theme: theme.conf and its pictures, loaded into one object.
+ *
+ * theme_load always returns a complete theme. Anything missing or broken is
+ * reported through the warn callback and replaced: a missing frame picture
+ * means the plain built-in frame, a missing button picture means a plain
+ * drawn one. Nothing here knows about wlroots, so it can be tested alone.
+ *
+ * All sizes are logical pixels (pixels on a normal screen). Pictures are
+ * Cairo image surfaces, ImageScale times bigger than they are drawn.
+ */
+#ifndef TRINITYWM_THEME_H
+#define TRINITYWM_THEME_H
+
+#include <stdbool.h>
+#include <cairo.h>
+#include "conf.h"
+
+/* Four numbers: left top right bottom. */
+struct theme_box {
+	int left, top, right, bottom;
+};
+
+struct theme_colour {
+	double r, g, b, a;
+};
+
+enum theme_align {
+	THEME_ALIGN_LEFT,
+	THEME_ALIGN_CENTER,
+	THEME_ALIGN_RIGHT,
+};
+
+enum theme_button_state {
+	THEME_BUTTON_NORMAL,
+	THEME_BUTTON_UNFOCUSED,
+	THEME_BUTTON_HOVER,
+	THEME_BUTTON_PRESSED,
+	THEME_BUTTON_STATES,
+};
+
+/* A nine-slice picture: corners keep their shape, the strips stretch. */
+struct theme_picture {
+	cairo_surface_t *focused, *unfocused; /* unfocused may equal focused */
+	struct theme_box slice;
+};
+
+struct theme_button {
+	bool shown;
+	bool from_right;  /* x is measured from the frame's right edge */
+	int x, y, width, height;
+	cairo_surface_t *image[THEME_BUTTON_STATES]; /* never NULL when shown */
+};
+
+struct theme {
+	char *name;
+	double image_scale;
+
+	struct theme_picture frame;   /* always present */
+	struct theme_box border;      /* where the window sits inside the frame */
+	int min_width, min_height;
+	int click_through;            /* percent */
+
+	struct {
+		int left, right, top, height;
+		bool fit_title;           /* Width = "Title" */
+		struct theme_picture picture; /* optional: focused may be NULL */
+	} titlebar;
+
+	struct {
+		int left, right, middle;
+		enum theme_align align;
+		char *font;
+		struct theme_colour focused, unfocused;
+	} title;
+
+	struct theme_button close;    /* only Close works in milestone one */
+
+	struct {
+		struct theme_box sides, outside, inside;
+		int corner;
+	} resize;
+};
+
+/* The plain built-in theme. */
+struct theme *theme_builtin(void);
+
+/* The theme in folder name, searched for in each of dirs (NULL-terminated)
+ * in turn. Falls back to the built-in theme. */
+struct theme *theme_load(const char *name, const char *const *dirs,
+	conf_warn_fn warn, void *data);
+
+/* The theme in this folder. */
+struct theme *theme_load_dir(const char *dir, conf_warn_fn warn, void *data);
+
+void theme_destroy(struct theme *theme);
+
+/* The smallest width a resize zone can have, whatever the theme says. */
+#define THEME_MIN_GRAB 4
+
+#endif
