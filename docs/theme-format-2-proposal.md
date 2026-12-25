@@ -145,4 +145,11 @@ zootreeves) needs its own port. The plan below stands for when it starts.
 3. More buttons, toggled and unfocused states, strips.
 4. Variants.
 5. Generated shadow and title shadow.
-6. Emerald, when 1:1 is in reach.
+6. Texture part type: solid, gradient, bevel, border, drawn in code.
+7. PekWM theme loader.
+8. Openbox theme loader (themerc and XBM buttons).
+9. Emerald, pixmap engine first, when 1:1 is in reach.
+
+Steps 6 to 9 were added on 2026-12-25 (docs/feature-plan-decisions.md, item 8).
+Every surface is skinnable: frames, menus, dialogs, popups, Alt-Tab, search,
+the command dialog and the workspace and status popups (item 6).
