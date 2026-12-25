@@ -15,6 +15,7 @@ add_project_arguments(
   '-DTRINITYWM_SOURCE_THEMES="@0@"'.format(meson.project_source_root() / 'themes'),
   '-DTRINITYWM_INSTALLED_THEMES="@0@"'.format(theme_dir),
   language: 'c')
+install_subdir('themes/smoke', install_dir: theme_dir)
 install_subdir('themes/reliquary', install_dir: theme_dir)
 
 # The system settings file, read before the user's own.

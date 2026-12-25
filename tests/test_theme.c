@@ -227,6 +227,10 @@ static void test_search(void) {
 	struct theme *t = theme_load("reliquary", dirs, count_warn, NULL);
 	CHECK(warnings == 0 && strcmp(t->name, "Reliquary") == 0);
 	theme_destroy(t);
+	/* The default theme sits next to it and must load cleanly too. */
+	t = theme_load("smoke", dirs, count_warn, NULL);
+	CHECK(warnings == 0 && strcmp(t->name, "Smoke") == 0);
+	theme_destroy(t);
 	t = theme_load("no-such-theme", dirs, count_warn, NULL);
 	CHECK(warnings == 1 && strcmp(t->name, "built-in") == 0);
 	theme_destroy(t);

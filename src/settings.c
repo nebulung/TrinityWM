@@ -256,7 +256,7 @@ static void load_string(struct loader *l, const struct conf *conf,
 void settings_load(struct settings *s, const struct conf *conf, bool nested,
 		const char *name, conf_warn_fn warn, void *data) {
 	*s = (struct settings){
-		.theme = xstrdup("reliquary"),
+		.theme = xstrdup("smoke"),
 		.terminal = xstrdup("foot"),
 	};
 	struct loader l = { s, name, warn, data };

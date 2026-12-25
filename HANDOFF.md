@@ -18,8 +18,8 @@ implementation), `src/frame.c` (the frame object: drawing, hit testing,
 Close button), `src/theme.c` (theme.conf loader and the plain built-in
 theme), `src/settings.c` and `src/conf.c`. `meson test -C build` runs the
 conf, settings and theme tests. Nested, Mod is NestedModifier (Ctrl+Alt).
-Next: the user is making a new, cleaner theme to replace Reliquary as the
-example; then the TTY smoke test (agree quit/recovery steps first).
+The default theme is now Smoke (`themes/smoke`), which is simpler; Reliquary
+stays as a second theme. Next: the TTY smoke test (agree quit/recovery steps first).
 tinywl at tag 0.17.1 is MIT (the wlroots LICENSE; tinywl.c has no header of
 its own), so keep that notice when deriving from it.
 
@@ -28,15 +28,17 @@ its own), so keep that notice when deriving from it.
 | `TrinityWM.md` | The brief | The user's own; don't change it unasked |
 | `CLAUDE.md` | Working rules: keep chats short | Applies on the laptop too |
 | `config/trinitywm.conf` | The settings format, with the defaults | Approved |
-| `themes/reliquary/theme.conf` | The theme format, and the example theme | Format approved; the user is replacing the look |
+| `themes/reliquary/theme.conf` | The theme format, explained key by key | Approved |
+| `themes/smoke/` | The default theme, with its `make-art.py` | Added 2026-12-25 |
 | `themes/reliquary/make-art.py` | Draws the theme's six PNGs (needs Pillow) | Works; matches the preview |
 | `theme-preview/index.html` | Preview of three looks and the bar; open in a browser | Reference only |
 | `Emerald Theme/` | "A New Hope" by jurialmunkey, for inspiration | Never commit or bundle: no licence found |
 
 ## Decided
 
-- **Look:** Reliquary, black iron with a strip of stained glass. This is the
-  "dark glass" example theme the brief asks for.
+- **Look:** Smoke, a plain sheet of dark glass whose only colour is the Close
+  button, is the default. Reliquary, black iron with a strip of stained glass,
+  is kept as a second theme.
 - **Formats:** both files use `Section { Key = "value" }`, so one parser reads
   both. The comments in the two files are the specification. Ask the user
   before changing either format.
