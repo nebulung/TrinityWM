@@ -270,6 +270,16 @@ Openbox, **PK** for PekWM, **EM** for Emerald, **new** for our own idea.
 - Flags: `-c`, `-s` (done), plus `--debug`. (OB)
 - Remember window geometry per app_id, optional. (OB idea, portable part)
 - A UI scale factor for the WM's own UI, on top of per-output scale. (PK)
+- Running as a login session (milestone S):
+  - `trinitywm.desktop` in `wayland-sessions` and a `start-trinitywm`
+    script that sets the environment and imports it into systemd/dbus.
+  - XWayland, with the X11 window types and size hints mapped to rules.
+  - ext-session-lock (swaylock), idle-notify and idle-inhibit.
+  - screencopy and export-dmabuf, so xdg-desktop-portal-wlr can do
+    screenshots and screen sharing; data-control for clipboard managers.
+  - output-management (wlr-randr, kanshi) and gamma control.
+  - pointer-constraints and relative-pointer for games.
+  - Tested on a TTY on real hardware, not only nested.
 
 ## 15. Themes
 
@@ -310,6 +320,7 @@ Each milestone is a set of small commits that build and run nested.
 | 4 | Frame/client split, tabs, grouping; shade, maximise, iconify, sticky, above | Step 3: buttons and states |
 | 5 | Per-app rules; placement list + Smart; snapping; keyboard move/resize; layers; focus policy; urgency | Step 4: variants |
 | 6 | Workspaces, multi-monitor, layer-shell, foreign-toplevel | Step 5: shadows |
+| S | Session: login entry, XWayland, lock, idle, screencopy and portals, clipboard, output management (§14). After this it can replace the desktop. | — |
 | 7 | Menus (incl. dynamic), Alt-Tab popup, search and command dialogs | Texture parts |
 | 8 | Theme loaders: PekWM, then Openbox, then Emerald | — |
 
