@@ -1,0 +1,31 @@
+project('trinitywm', 'c',
+  version: '0.1.0',
+  meson_version: '>=1.0',
+  default_options: ['c_std=c11', 'warning_level=2', 'werror=false'],
+)
+
+add_project_arguments('-DWLR_USE_UNSTABLE', '-Wno-unused-parameter',
+  language: 'c')
+
+wlroots = dependency('wlroots', version: ['>=0.17.0', '<0.18.0'])
+wayland_server = dependency('wayland-server')
+xkbcommon = dependency('xkbcommon')
+wayland_protocols = dependency('wayland-protocols')
+
+wayland_scanner = find_program(
+  dependency('wayland-scanner', native: true).get_variable('wayland_scanner'),
+  native: true,
+)
+wl_protocol_dir = wayland_protocols.get_variable('pkgdatadir')
+
+xdg_shell_header = custom_target('xdg-shell-protocol.h',
+  input: wl_protocol_dir / 'stable/xdg-shell/xdg-shell.xml',
+  output: 'xdg-shell-protocol.h',
+  command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
+)
+
+executable('trinitywm',
+  ['src/trinitywm.c', xdg_shell_header],
+  dependencies: [wlroots, wayland_server, xkbcommon],
+  install: true,
+)

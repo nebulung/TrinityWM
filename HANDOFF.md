@@ -6,8 +6,14 @@ applies in full; this file records what has been decided since.
 
 ## Where things stand
 
-The design for milestone one is approved. No compositor code exists, nothing
-has been built. This repo (github.com/nebulung/TrinityWM) is the source of truth.
+The design for milestone one is approved. No compositor code exists and
+nothing has been built. The folder is a git repository (cloned to
+`~/Projects/TrinityWM` on Mint 22.3, X11 session); commit 1 below is done.
+Mint offers `libwlroots-dev` 0.17.1, so wlroots is not built from source.
+Commit 2 (tinywl-shaped compositor, Meson, input log) is done and runs
+nested with foot. Build deps are installed. Next: the Mod-key test below,
+which needs the user at the keyboard. tinywl at tag 0.17.1 is MIT (the wlroots LICENSE; tinywl.c has no header of
+its own), so keep that notice when deriving from it.
 
 | File | What it is | Status |
 |---|---|---|
@@ -38,7 +44,7 @@ has been built. This repo (github.com/nebulung/TrinityWM) is the source of truth
 
 ## Still open: ask, don't assume
 
-- **Licence:** GPL-2.0, decided 2026-12-25. PekWM/Openbox/Emerald source may be studied and adapted; keep copyright notices, mark changes. Add LICENSE. This supersedes the brief's earlier independent-implementation wording where they differ.
+- **Licence:** not chosen. Don't add a LICENSE file or name one.
 - **Nested Mod key:** `NestedModifier = "Alt"` is an untested placeholder, and
   Cinnamon may use Alt+drag itself. Test before relying on it.
 - **Test apps:** `foot` is proposed as the terminal, not yet installed or
