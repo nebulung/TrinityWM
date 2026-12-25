@@ -36,6 +36,7 @@ enum action_type {
 	ACTION_FOCUS,
 	ACTION_RAISE,
 	ACTION_LOWER,
+	ACTION_RAISELOWER,      /* raise if covered, else lower */
 	ACTION_UNFOCUS,
 	ACTION_FOCUSTOBOTTOM,
 	ACTION_MOVE,        /* drag the window; from a key, with the arrows */
@@ -62,6 +63,7 @@ enum action_type {
 	ACTION_SENDTOTOPLAYER,
 	ACTION_SENDTONORMALLAYER,
 	ACTION_SENDTOBOTTOMLAYER,
+	ACTION_SENDTOLAYER,     /* value: 0 bottom, 1 normal, 2 top (enum frame_layer) */
 	ACTION_ACTIVATECLIENTREL,  /* value: tabs to the right, < 0 left */
 	ACTION_ACTIVATECLIENTNUM,  /* value: the tab's place, from 1 */
 	ACTION_MOVECLIENTREL,      /* value: places to move the tab right */

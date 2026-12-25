@@ -277,6 +277,9 @@ static struct view *next_focus(struct trinitywm_server *server) {
 	return NULL;
 }
 
+static void raise_view(struct view *view);
+static void restack_fullscreen(struct trinitywm_server *server);
+
 static void focus_view(struct view *view) {
 	/* Note: this function only deals with keyboard focus. */
 	if (view == NULL) {
@@ -290,7 +293,7 @@ static void focus_view(struct view *view) {
 		/* Focusing an iconified window brings it back. */
 		view->frame->iconified = false;
 		wlr_scene_node_set_enabled(&view->frame->tree->node, true);
-		wlr_scene_node_raise_to_top(&view->frame->tree->node);
+		raise_view(view);
 	}
 	if (!wl_list_empty(&server->views)) {
 		struct view *prev = wl_container_of(server->views.next, prev, link);
@@ -325,11 +328,132 @@ static void focus_view(struct view *view) {
 		wlr_seat_keyboard_notify_enter(seat, surface,
 			keyboard->keycodes, keyboard->num_keycodes, &keyboard->modifiers);
 	}
+	restack_fullscreen(server);
 }
 
+/* The mapped window whose dialog view is, or NULL. */
+static struct view *view_parent(struct view *view) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	struct wlr_xdg_toplevel *parent = xv->xdg_toplevel->parent;
+	struct view *v;
+	if (parent == NULL) {
+		return NULL;
+	}
+	wl_list_for_each(v, &view->server->views, link) {
+		struct xdg_view *pv = wl_container_of(v, pv, view);
+		if (v->mapped && pv->xdg_toplevel == parent) {
+			return v;
+		}
+	}
+	return NULL;
+}
+
+/* Whether view is a dialog of anc, or a dialog of one of its dialogs. */
+static bool view_descends(struct view *view, struct view *anc) {
+	for (int depth = 0; view && depth < 32; depth++) {
+		view = view_parent(view);
+		if (view == anc) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static struct view *view_root(struct view *view) {
+	struct view *p;
+	for (int depth = 0; depth < 32 && (p = view_parent(view)); depth++) {
+		view = p;
+	}
+	return view;
+}
+
+/* Raise view's dialogs, and theirs, above it. */
+static void raise_dialogs(struct view *view, struct view *last) {
+	struct view *v, *tmp;
+	wl_list_for_each_safe(v, tmp, &view->server->views, link) {
+		if (v != last && v->frame != view->frame && view_parent(v) == view) {
+			wlr_scene_node_raise_to_top(&v->frame->tree->node);
+			raise_dialogs(v, last);
+		}
+	}
+}
+
+/* Raise the window with its family: its parent and the parent's other
+ * dialogs come up too, dialogs stay above their parent, and view ends
+ * on top of its family. */
 static void raise_view(struct view *view) {
-	if (view) {
+	if (view == NULL) {
+		return;
+	}
+	struct view *root = view_root(view);
+	wlr_scene_node_raise_to_top(&root->frame->tree->node);
+	raise_dialogs(root, view);
+	if (view != root) {
 		wlr_scene_node_raise_to_top(&view->frame->tree->node);
+		raise_dialogs(view, NULL);
+	}
+}
+
+/* Keep view's dialogs just above it, in their order. */
+static void place_dialogs(struct view *view) {
+	struct view *v;
+	wl_list_for_each(v, &view->server->views, link) {
+		struct wlr_scene_node *n = &v->frame->tree->node,
+			*pn = &view->frame->tree->node;
+		if (v->frame != view->frame && view_parent(v) == view) {
+			if (n->parent == pn->parent) {
+				wlr_scene_node_place_above(n, pn);
+			}
+			place_dialogs(v);
+		}
+	}
+}
+
+/* Lower the window's whole family to the bottom of its layer. */
+static void lower_view(struct view *view) {
+	if (view == NULL) {
+		return;
+	}
+	struct view *root = view_root(view);
+	wlr_scene_node_lower_to_bottom(&root->frame->tree->node);
+	place_dialogs(root);
+}
+
+/* Which scene tree a frame belongs in. A fullscreen window is above the
+ * rest only while it, or one of its dialogs, has focus: then Alt-Tab
+ * away from a game shows the window you went to. */
+static struct view *focused_view(struct trinitywm_server *server);
+
+static struct wlr_scene_tree *frame_layer_tree(struct view *view) {
+	struct trinitywm_server *server = view->server;
+	struct frame *f = view->frame;
+	if (f->fullscreen) {
+		struct view *focus = focused_view(server);
+		if (focus && (focus->frame == f || view_descends(focus, f->view))) {
+			return server->layers[FRAME_LAYER_FULLSCREEN];
+		}
+	}
+	return server->layers[f->layer];
+}
+
+/* Move fullscreen windows in or out of the top layer as focus changes. */
+static void restack_fullscreen(struct trinitywm_server *server) {
+	struct view *v, *focus = focused_view(server);
+	wl_list_for_each(v, &server->views, link) {
+		if (v != v->frame->view || !v->frame->fullscreen) {
+			continue;
+		}
+		struct wlr_scene_tree *tree = frame_layer_tree(v);
+		struct wlr_scene_node *n = &v->frame->tree->node;
+		if (n->parent == tree) {
+			continue;
+		}
+		wlr_scene_node_reparent(n, tree);
+		if (focus && focus->frame->tree->node.parent == tree) {
+			/* Out of the top layer: under the window that took focus. */
+			wlr_scene_node_place_below(n, &focus->frame->tree->node);
+		}
+		place_dialogs(v);
 	}
 }
 
@@ -356,14 +480,19 @@ static void unfocus_all(struct trinitywm_server *server) {
 		frame_set_focused(view->frame, false);
 	}
 	wlr_seat_keyboard_notify_clear_focus(server->seat);
+	restack_fullscreen(server);
 }
 
 /* How high a frame is: its layer first, then its place in the layer. */
 static bool frame_is_above(struct frame *a, struct frame *b) {
 	struct wlr_scene_node *na = &a->tree->node, *nb = &b->tree->node;
 	if (na->parent != nb->parent) {
-		int la = a->fullscreen ? FRAME_LAYER_FULLSCREEN : (int)a->layer;
-		int lb = b->fullscreen ? FRAME_LAYER_FULLSCREEN : (int)b->layer;
+		struct wlr_scene_tree **layers = a->view->server->layers;
+		int la = 0, lb = 0;
+		for (int i = 0; i < FRAME_LAYERS; i++) {
+			la = layers[i] == na->parent ? i : la;
+			lb = layers[i] == nb->parent ? i : lb;
+		}
 		return la > lb;
 	}
 	for (struct wl_list *l = nb->link.next; l != &nb->parent->children;
@@ -561,8 +690,8 @@ static void apply_geometry(struct view *view) {
 
 static void view_set_layer(struct view *view, enum frame_layer layer) {
 	view->frame->layer = layer;
-	wlr_scene_node_reparent(&view->frame->tree->node, view->server->layers[
-		view->frame->fullscreen ? FRAME_LAYER_FULLSCREEN : layer]);
+	wlr_scene_node_reparent(&view->frame->tree->node, frame_layer_tree(view));
+	place_dialogs(view);
 	frame_update_buttons(view->frame);
 }
 
@@ -1143,8 +1272,13 @@ static bool run_list(struct trinitywm_server *server,
 			raise_view(view);
 			break;
 		case ACTION_LOWER:
-			if (view) {
-				wlr_scene_node_lower_to_bottom(&view->frame->tree->node);
+			lower_view(view);
+			break;
+		case ACTION_RAISELOWER:
+			if (view && view_is_covered(view)) {
+				raise_view(view);
+			} else {
+				lower_view(view);
 			}
 			break;
 		case ACTION_UNFOCUS:
@@ -1214,7 +1348,7 @@ static bool run_list(struct trinitywm_server *server,
 			break;
 		case ACTION_SHADELOWER:
 			if (view && view->frame->shaded) {
-				wlr_scene_node_lower_to_bottom(&view->frame->tree->node);
+				lower_view(view);
 			} else if (view) {
 				view_set_shaded(view, true);
 			}
@@ -1223,7 +1357,7 @@ static bool run_list(struct trinitywm_server *server,
 			if (view && view->frame->shaded) {
 				view_set_shaded(view, false);
 			} else if (view) {
-				wlr_scene_node_raise_to_top(&view->frame->tree->node);
+				raise_view(view);
 			}
 			break;
 		case ACTION_TOGGLEFULLSCREEN:
@@ -1243,9 +1377,12 @@ static bool run_list(struct trinitywm_server *server,
 		case ACTION_SENDTOTOPLAYER:
 		case ACTION_SENDTONORMALLAYER:
 		case ACTION_SENDTOBOTTOMLAYER:
+		case ACTION_SENDTOLAYER:
 			if (view) {
 				enum frame_layer layer = FRAME_LAYER_NORMAL;
-				if (a->type == ACTION_SENDTOTOPLAYER ||
+				if (a->type == ACTION_SENDTOLAYER) {
+					layer = a->value;
+				} else if (a->type == ACTION_SENDTOTOPLAYER ||
 						(a->type == ACTION_TOGGLEALWAYSONTOP &&
 						view->frame->layer != FRAME_LAYER_ABOVE)) {
 					layer = FRAME_LAYER_ABOVE;

@@ -15,6 +15,7 @@ enum arg_kind {
 	ARG_COMMAND, /* the rest of the action, required */
 	ARG_DIR,     /* optional: both (the default), horizontal or vertical */
 	ARG_NUMBER,  /* optional whole number, 1 if left out */
+	ARG_LAYER,   /* required: top, normal or bottom */
 };
 
 #define IN_ALL (ACTION_IN_KEY | ACTION_IN_MOUSE | ACTION_IN_MENU | ACTION_IN_CTL)
@@ -31,6 +32,7 @@ static const struct {
 	{"Focus",       ACTION_FOCUS,       ARG_NONE,    IN_ALL},
 	{"Raise",       ACTION_RAISE,       ARG_NONE,    IN_ALL},
 	{"Lower",       ACTION_LOWER,       ARG_NONE,    IN_ALL},
+	{"RaiseLower",  ACTION_RAISELOWER,  ARG_NONE,    IN_ALL},
 	{"Unfocus",     ACTION_UNFOCUS,     ARG_NONE,    IN_ALL},
 	{"FocusToBottom", ACTION_FOCUSTOBOTTOM, ARG_NONE, IN_ALL},
 	/* Keyboard move and resize come in milestone 5. */
@@ -58,6 +60,7 @@ static const struct {
 	{"SendToTopLayer", ACTION_SENDTOTOPLAYER, ARG_NONE, IN_ALL},
 	{"SendToNormalLayer", ACTION_SENDTONORMALLAYER, ARG_NONE, IN_ALL},
 	{"SendToBottomLayer", ACTION_SENDTOBOTTOMLAYER, ARG_NONE, IN_ALL},
+	{"SendToLayer", ACTION_SENDTOLAYER, ARG_LAYER,   IN_ALL},
 	/* Tabs, with PekWM's names. */
 	{"ActivateClientRel", ACTION_ACTIVATECLIENTREL, ARG_NUMBER, IN_ALL},
 	{"ActivateClientNum", ACTION_ACTIVATECLIENTNUM, ARG_NUMBER, IN_ALL},
@@ -90,8 +93,8 @@ static const char *const planned[] = {
 	"ShowMenu", "NextWindow", "PreviousWindow", "DirectionalCycleWindows",
 	"DirectionalTargetWindow", "GoToDesktop", "SendToDesktop", "AddDesktop",
 	"RemoveDesktop", "ToggleShowDesktop", "Debug",
-	"RaiseLower", "Kill", "Decorate",
-	"Undecorate", "ToggleDecorations", "SendToLayer", "MoveResizeTo", "MoveToCenter", "MoveRelative", "ResizeRelative",
+	"Kill", "Decorate",
+	"Undecorate", "ToggleDecorations", "MoveResizeTo", "MoveToCenter", "MoveRelative", "ResizeRelative",
 	"MoveToEdge", "GrowToEdge", "GrowToFill", "ShrinkToEdge",
 	"SessionLogout",
 	/* PekWM */
@@ -322,6 +325,24 @@ static bool parse_plain(struct parse *p, struct action_list *out,
 			push(out, (struct action){ .type = actions[i].type,
 				.value = value });
 			return true;
+		}
+		if (actions[i].arg == ARG_LAYER) {
+			/* Openbox's names, and its aliases. */
+			static const char *const names[][2] = {
+				{"bottom", "below"}, {"normal", "middle"}, {"top", "above"},
+			};
+			char word[16];
+			snprintf(word, sizeof(word), "%.*s", (int)(end - arg), arg);
+			for (int l = 0; l < 3 && end - arg < (long)sizeof(word); l++) {
+				if (strcasecmp(word, names[l][0]) == 0 ||
+						strcasecmp(word, names[l][1]) == 0) {
+					push(out, (struct action){ .type = actions[i].type,
+						.value = l });
+					return true;
+				}
+			}
+			return fail(p, "%s takes top, normal or bottom, not \"%.*s\"",
+				actions[i].name, (int)(end - arg), arg);
 		}
 		if (actions[i].arg == ARG_NUMBER) {
 			char num[16], *stop;
@@ -666,6 +687,9 @@ static void put_list(struct out *o, const struct action_list *list) {
 			put(o, " horizontal");
 		} else if (kind == ARG_DIR && a->value == ACTION_DIR_VERTICAL) {
 			put(o, " vertical");
+		} else if (kind == ARG_LAYER) {
+			put(o, " %s", a->value == 0 ? "bottom" :
+				a->value == 2 ? "top" : "normal");
 		}
 		if (!a->then) {
 			continue;

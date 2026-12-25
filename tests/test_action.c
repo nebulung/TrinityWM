@@ -87,6 +87,14 @@ static void test_if(void) {
 		"not \"2x\"");
 	RT("GroupingDrag", K, "ERR: GroupingDrag can't be used in a key binding");
 	RT("If tabbed !marked { Detach }", K, "If tabbed !marked { Detach }");
+	RT("raiselower", K, "RaiseLower");
+	RT("SendToLayer above", K, "SendToLayer top");
+	RT("SendToLayer Bottom", K, "SendToLayer bottom");
+	RT("SendToLayer middle", K, "SendToLayer normal");
+	RT("SendToLayer", K, "ERR: SendToLayer takes top, normal or bottom, "
+		"not \"\"");
+	RT("SendToLayer sky", K, "ERR: SendToLayer takes top, normal or bottom, "
+		"not \"sky\"");
 
 	/* Testing windows. */
 	struct action_list list;
