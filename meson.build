@@ -17,6 +17,15 @@ add_project_arguments(
   language: 'c')
 install_subdir('themes/reliquary', install_dir: theme_dir)
 
+# The system settings file, read before the user's own.
+config_dir = get_option('prefix') / get_option('datadir') / 'trinitywm'
+add_project_arguments(
+  '-DTRINITYWM_SOURCE_CONFIG="@0@"'.format(
+    meson.project_source_root() / 'config/trinitywm.conf'),
+  '-DTRINITYWM_INSTALLED_CONFIG="@0@"'.format(config_dir / 'trinitywm.conf'),
+  language: 'c')
+install_data('config/trinitywm.conf', install_dir: config_dir)
+
 wlroots = dependency('wlroots', version: ['>=0.17.0', '<0.18.0'])
 wayland_server = dependency('wayland-server')
 xkbcommon = dependency('xkbcommon')

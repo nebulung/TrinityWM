@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Tests for the shared parser, including broken files. */
+#define _DEFAULT_SOURCE
 #include "../src/conf.h"
+
+#include <stdlib.h>
+#include <unistd.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -134,6 +138,151 @@ static void test_unclosed_and_odd(void) {
 	CHECK(c.len == 0);
 }
 
+static void test_comments(void) {
+	struct conf c;
+	parse(&c,
+		"// line comment\n"
+		"A { // after a brace\n"
+		"  x = \"1\" /* inline */ y = \"2\"\n"
+		"  /* across\n"
+		"     z = \"no\"\n"
+		"  lines */ w = \"3\"\n"
+		"  u = \"a // b /* c\"\n"
+		"  Mod+/ = \"slash\"\n"
+		"}\n");
+	CHECK(warnings == 0);
+	CHECK(eq(conf_get(&c, "A", "x"), "1"));
+	CHECK(eq(conf_get(&c, "A", "y"), "2"));
+	CHECK(conf_get(&c, "A", "z") == NULL);
+	CHECK(eq(conf_get(&c, "A", "w"), "3"));
+	CHECK(eq(conf_get(&c, "A", "u"), "a // b /* c"));
+	CHECK(eq(conf_get(&c, "A", "Mod+/"), "slash"));
+	conf_finish(&c);
+
+	parse(&c, "A { x = \"1\" }\n/* never closed\n");
+	CHECK(warnings == 1);
+	conf_finish(&c);
+}
+
+static void test_variables(void) {
+	struct conf c;
+	setenv("TRINITYWM_TEST_ENV", "from-env", 1);
+	parse(&c,
+		"$Term = \"foot\"\n"
+		"$Cmd = \"$Term -e top\"\n"
+		"$Term = \"$Term --big\"\n"  /* refers to the old value: no loop */
+		"A {\n"
+		"  a = \"$Cmd\"\n"
+		"  b = \"${Term}x\"\n"
+		"  c = \"$_TRINITYWM_TEST_ENV\"\n"
+		"  d = \"\\$Term costs $ 5\"\n"
+		"  $Local = \"in a section\"\n"
+		"  e = \"$Local\"\n"
+		"}\n");
+	CHECK(warnings == 0);
+	CHECK(eq(conf_get(&c, "A", "a"), "foot -e top"));
+	CHECK(eq(conf_get(&c, "A", "b"), "foot --bigx"));
+	CHECK(eq(conf_get(&c, "A", "c"), "from-env"));
+	CHECK(eq(conf_get(&c, "A", "d"), "$Term costs $ 5"));
+	CHECK(eq(conf_get(&c, "A", "e"), "in a section"));
+	CHECK(eq(conf_var(&c, "term"), "foot --big"));
+	conf_finish(&c);
+
+	parse(&c, "A {\n x = \"$Nope here\"\n}\n");
+	CHECK(warnings == 1 && last_warn_line == 2);
+	CHECK(eq(conf_get(&c, "A", "x"), "$Nope here"));
+	conf_finish(&c);
+
+	parse(&c, "$_HOME = \"x\"\n$bad-name = \"x\"\n");
+	CHECK(warnings == 2);
+	conf_finish(&c);
+}
+
+static void test_templates(void) {
+	struct conf c;
+	parse(&c,
+		"Define Base {\n"
+		"  Height = \"20\"\n"
+		"  Close { Size = \"16 16\" }\n"
+		"}\n"
+		"Define More { @Base Width = \"5\" }\n"
+		"Frame { @Base Height = \"24\" }\n"
+		"Other { @More }\n");
+	CHECK(warnings == 0);
+	CHECK(conf_get(&c, "Base", "Height") == NULL);
+	CHECK(eq(conf_get(&c, "Frame", "Height"), "24"));
+	CHECK(eq(conf_get(&c, "Frame.Close", "Size"), "16 16"));
+	CHECK(eq(conf_get(&c, "Other", "Height"), "20"));
+	CHECK(eq(conf_get(&c, "Other", "Width"), "5"));
+	CHECK(eq(conf_get(&c, "Other.Close", "Size"), "16 16"));
+	conf_finish(&c);
+
+	parse(&c, "A { @Missing }\nDefine S { @S }\n");
+	CHECK(warnings == 2);
+	conf_finish(&c);
+}
+
+static void write_file(const char *path, const char *text) {
+	FILE *f = fopen(path, "w");
+	if (f) {
+		fputs(text, f);
+		fclose(f);
+	}
+}
+
+static void test_include_and_layers(void) {
+	char dir[] = "/tmp/trinitywm-test-XXXXXX";
+	if (mkdtemp(dir) == NULL) {
+		CHECK(!"mkdtemp");
+		return;
+	}
+	char main_path[300], inc[300], loop[300], user[300];
+	snprintf(main_path, sizeof(main_path), "%s/main.conf", dir);
+	snprintf(inc, sizeof(inc), "%s/inc.conf", dir);
+	snprintf(loop, sizeof(loop), "%s/loop.conf", dir);
+	snprintf(user, sizeof(user), "%s/user.conf", dir);
+	write_file(main_path,
+		"$Colour = \"red\"\n"
+		"A {\n"
+		"  INCLUDE = \"inc.conf\"\n"
+		"  after = \"yes\"\n"
+		"}\n"
+		"INCLUDE = \"loop.conf\"\n"
+		"INCLUDE = \"missing.conf\"\n");
+	write_file(inc, "x = \"$Colour\"\nB { y = \"2\" }\n");
+	write_file(loop, "L { z = \"1\" }\nINCLUDE = \"loop.conf\"\n");
+	write_file(user, "A { x = \"blue\" }\nU { c = \"$Colour\" }\n");
+
+	struct conf c;
+	conf_init(&c);
+	warnings = 0;
+	CHECK(conf_add_file(&c, main_path, count_warn, NULL));
+	CHECK(warnings == 2); /* the loop and the missing file */
+	CHECK(eq(conf_get(&c, "A", "x"), "red"));
+	CHECK(eq(conf_get(&c, "A.B", "y"), "2"));
+	CHECK(eq(conf_get(&c, "A", "after"), "yes"));
+	CHECK(eq(conf_get(&c, "L", "z"), "1"));
+	for (size_t i = 0; i < c.len; i++) {
+		if (strcmp(c.entries[i].key, "y") == 0) {
+			CHECK(strstr(c.entries[i].file, "inc.conf") != NULL);
+			CHECK(c.entries[i].line == 2);
+		}
+	}
+	/* A second layer overrides and sees the first layer's variables. */
+	warnings = 0;
+	CHECK(conf_add_file(&c, user, count_warn, NULL));
+	CHECK(warnings == 0);
+	CHECK(eq(conf_get(&c, "A", "x"), "blue"));
+	CHECK(eq(conf_get(&c, "U", "c"), "red"));
+	conf_finish(&c);
+
+	remove(main_path);
+	remove(inc);
+	remove(loop);
+	remove(user);
+	rmdir(dir);
+}
+
 /* The two real files must parse with no warnings. */
 static void test_real_file(const char *path, const char *section,
 		const char *key, const char *want) {
@@ -154,6 +303,10 @@ int main(int argc, char **argv) {
 	test_last_wins();
 	test_broken();
 	test_unclosed_and_odd();
+	test_comments();
+	test_variables();
+	test_templates();
+	test_include_and_layers();
 	if (argc == 3) {
 		test_real_file(argv[1], "General", "NestedModifier", "Ctrl+Alt");
 		test_real_file(argv[2], "Buttons.Close", "Size", "20 20");

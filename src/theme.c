@@ -167,17 +167,19 @@ struct loader {
 	void *data;
 };
 
-static void warnf(struct loader *ld, int line, const char *fmt, ...)
+static void warnf(struct loader *ld, const struct conf_entry *at,
+	const char *fmt, ...)
 	__attribute__((format(printf, 3, 4)));
 
-static void warnf(struct loader *ld, int line, const char *fmt, ...) {
+static void warnf(struct loader *ld, const struct conf_entry *at,
+	const char *fmt, ...) {
 	char msg[512];
 	va_list ap;
 	va_start(ap, fmt);
 	vsnprintf(msg, sizeof(msg), fmt, ap);
 	va_end(ap);
 	if (ld->warn) {
-		ld->warn(ld->data, ld->path, line, msg);
+		ld->warn(ld->data, at ? at->file : ld->path, at ? at->line : 0, msg);
 	}
 }
 
@@ -233,7 +235,7 @@ static bool get_ints(struct loader *ld, const char *section, const char *key,
 		ok = v[i] >= min;
 	}
 	if (!ok) {
-		warnf(ld, e->line, "%s %s: expected %d whole number%s of at least %d, "
+		warnf(ld, e, "%s %s: expected %d whole number%s of at least %d, "
 			"got \"%s\"; skipped", section, key, count, count > 1 ? "s" : "",
 			min, e->value);
 		return false;
@@ -268,7 +270,7 @@ static void get_colour(struct loader *ld, const char *section, const char *key,
 		c[i] = strtoul(hex, NULL, 16);
 	}
 	if (!ok) {
-		warnf(ld, e->line, "%s %s: expected a colour like \"#rrggbb\" or "
+		warnf(ld, e, "%s %s: expected a colour like \"#rrggbb\" or "
 			"\"#rrggbbaa\", got \"%s\"; skipped", section, key, v);
 		return;
 	}
@@ -284,7 +286,7 @@ static cairo_surface_t *get_image(struct loader *ld, const char *section,
 		return NULL;
 	}
 	if (e->value[0] == '/' || strstr(e->value, "..")) {
-		warnf(ld, e->line, "%s %s: \"%s\" must be a file in the theme's "
+		warnf(ld, e, "%s %s: \"%s\" must be a file in the theme's "
 			"folder; skipped", section, key, e->value);
 		return NULL;
 	}
@@ -293,7 +295,7 @@ static cairo_surface_t *get_image(struct loader *ld, const char *section,
 	cairo_surface_t *png = cairo_image_surface_create_from_png(path);
 	if (cairo_surface_status(png) != CAIRO_STATUS_SUCCESS) {
 		/* Cairo reports a file that isn't a PNG as "out of memory". */
-		warnf(ld, e->line, "%s %s: can't load \"%s\": %s; skipped", section,
+		warnf(ld, e, "%s %s: can't load \"%s\": %s; skipped", section,
 			key, e->value,
 			cairo_surface_status(png) == CAIRO_STATUS_FILE_NOT_FOUND ?
 				"file not found" : "not a PNG file it can read");
@@ -322,7 +324,7 @@ static void fit_slice(struct loader *ld, const char *section,
 	double h = cairo_image_surface_get_height(image) / scale;
 	if (slice->left + slice->right > w || slice->top + slice->bottom > h) {
 		const struct conf_entry *e = find(ld, section, "Slice");
-		warnf(ld, e ? e->line : 0, "%s Slice is bigger than the picture "
+		warnf(ld, e, "%s Slice is bigger than the picture "
 			"(%gx%g); cut in half instead", section, w, h);
 		*slice = (struct theme_box){w / 2, h / 2, w / 2, h / 2};
 	}
@@ -352,7 +354,7 @@ static void warn_unknown(struct loader *ld) {
 		}
 		if (strcasecmp(e->section, "Buttons.Minimize") == 0 ||
 				strcasecmp(e->section, "Buttons.Maximize") == 0) {
-			warnf(ld, e->line, "%s isn't supported yet; skipped", e->section);
+			warnf(ld, e, "%s isn't supported yet; skipped", e->section);
 			continue;
 		}
 		bool known_section = false, known = false;
@@ -366,9 +368,9 @@ static void warn_unknown(struct loader *ld) {
 			}
 		}
 		if (!known_section) {
-			warnf(ld, e->line, "unknown section \"%s\"; skipped", e->section);
+			warnf(ld, e, "unknown section \"%s\"; skipped", e->section);
 		} else if (!known) {
-			warnf(ld, e->line, "unknown key \"%s\" in %s; skipped", e->key,
+			warnf(ld, e, "unknown key \"%s\" in %s; skipped", e->key,
 				e->section);
 		}
 	}
@@ -384,14 +386,14 @@ static void load_frame(struct loader *ld) {
 		if (*e->value && !*end && v >= 0.25 && v <= 8) {
 			t->image_scale = v;
 		} else {
-			warnf(ld, e->line, "Frame ImageScale: expected a number from "
+			warnf(ld, e, "Frame ImageScale: expected a number from "
 				"0.25 to 8, got \"%s\"; skipped", e->value);
 		}
 	}
 	t->frame.focused = get_image(ld, "Frame", "Focused");
 	if (!t->frame.focused) {
 		e = find(ld, "Frame", "Focused");
-		warnf(ld, e ? e->line : 0, "no usable Frame Focused picture; using "
+		warnf(ld, e, "no usable Frame Focused picture; using "
 			"the plain built-in frame");
 		use_builtin_frame(t);
 		return;
@@ -427,7 +429,7 @@ static void load_frame(struct loader *ld) {
 		if (strcasecmp(e->value, "Title") == 0) {
 			t->titlebar.fit_title = true;
 		} else if (strcasecmp(e->value, "Full") != 0) {
-			warnf(ld, e->line, "Titlebar Width: expected \"Full\" or "
+			warnf(ld, e, "Titlebar Width: expected \"Full\" or "
 				"\"Title\", got \"%s\"; skipped", e->value);
 		}
 	}
@@ -458,7 +460,7 @@ static void load_frame(struct loader *ld) {
 		} else if (strcasecmp(e->value, "Right") == 0) {
 			t->title.align = THEME_ALIGN_RIGHT;
 		} else {
-			warnf(ld, e->line, "Title Align: expected Left, Center or Right, "
+			warnf(ld, e, "Title Align: expected Left, Center or Right, "
 				"got \"%s\"; skipped", e->value);
 		}
 	}
@@ -482,7 +484,7 @@ static void load_frame(struct loader *ld) {
 		}
 		if (find(ld, "Buttons.Close", "Left")) {
 			if (b->from_right) {
-				warnf(ld, find(ld, "Buttons.Close", "Left")->line,
+				warnf(ld, find(ld, "Buttons.Close", "Left"),
 					"Buttons.Close has both Left and Right; using Left");
 			}
 			if (get_ints(ld, "Buttons.Close", "Left", &b->x, 1, 0)) {
@@ -502,7 +504,7 @@ static void load_frame(struct loader *ld) {
 		}
 		if (!b->image[THEME_BUTTON_NORMAL]) {
 			e = find(ld, "Buttons.Close", "Normal");
-			warnf(ld, e ? e->line : 0, "no usable Buttons.Close Normal "
+			warnf(ld, e, "no usable Buttons.Close Normal "
 				"picture; drawing a plain one");
 			for (int i = 0; i < THEME_BUTTON_STATES; i++) {
 				if (!b->image[i]) {
@@ -554,7 +556,7 @@ struct theme *theme_load_dir(const char *dir, conf_warn_fn warn, void *data) {
 	struct loader ld = {.conf = &conf, .dir = dir, .path = path,
 		.warn = warn, .data = data};
 	if (!conf_parse_file(&conf, path, warn, data)) {
-		warnf(&ld, 0, "can't read the theme; using the built-in theme");
+		warnf(&ld, NULL, "can't read the theme; using the built-in theme");
 		return theme_builtin();
 	}
 
@@ -565,7 +567,7 @@ struct theme *theme_load_dir(const char *dir, conf_warn_fn warn, void *data) {
 	const struct conf_entry *e = find(&ld, "Theme", "Name");
 	t->name = strdup(e ? e->value : dir);
 	if ((e = find(&ld, "Theme", "Format")) && strcmp(e->value, "1") != 0) {
-		warnf(&ld, e->line, "Theme Format \"%s\" is newer than this "
+		warnf(&ld, e, "Theme Format \"%s\" is newer than this "
 			"TrinityWM understands (1); loading what it can", e->value);
 	}
 	e = find(&ld, "Title", "Font");

@@ -18,7 +18,8 @@ struct loader {
 };
 
 __attribute__((format(printf, 3, 4)))
-static void warnf(struct loader *l, int line, const char *fmt, ...) {
+static void warnf(struct loader *l, const struct conf_entry *at,
+		const char *fmt, ...) {
 	if (!l->warn) {
 		return;
 	}
@@ -27,7 +28,7 @@ static void warnf(struct loader *l, int line, const char *fmt, ...) {
 	va_start(ap, fmt);
 	vsnprintf(msg, sizeof(msg), fmt, ap);
 	va_end(ap);
-	l->warn(l->data, l->name, line, msg);
+	l->warn(l->data, at ? at->file : l->name, at ? at->line : 0, msg);
 }
 
 static char *xstrdup(const char *str) {
@@ -114,12 +115,12 @@ static uint32_t parse_modifier(const char *text) {
 
 /* A shortcut: modifiers (Mod included) and exactly one other part, which
  * the caller turns into a key or button. Returns false after warning. */
-static bool parse_combo(struct loader *l, const char *text, int line,
+static bool parse_combo(struct loader *l, const char *text, const struct conf_entry *at,
 		uint32_t *mods, char last[64]) {
 	char parts[8][64];
 	int n = split_plus(text, parts, 8);
 	if (n < 0) {
-		warnf(l, line, "\"%s\" is not a shortcut: join keys with single +", text);
+		warnf(l, at, "\"%s\" is not a shortcut: join keys with single +", text);
 		return false;
 	}
 	*mods = 0;
@@ -130,7 +131,7 @@ static bool parse_combo(struct loader *l, const char *text, int line,
 		if (mod) {
 			*mods |= mod;
 		} else if (last[0]) {
-			warnf(l, line, "\"%s\" names two keys, %s and %s; use one",
+			warnf(l, at, "\"%s\" names two keys, %s and %s; use one",
 				text, last, parts[i]);
 			return false;
 		} else {
@@ -138,23 +139,23 @@ static bool parse_combo(struct loader *l, const char *text, int line,
 		}
 	}
 	if (!last[0]) {
-		warnf(l, line, "\"%s\" has only modifiers; add a key", text);
+		warnf(l, at, "\"%s\" has only modifiers; add a key", text);
 		return false;
 	}
 	return true;
 }
 
 static void add_key(struct loader *l, const char *combo, const char *value,
-		int line) {
+		const struct conf_entry *at) {
 	uint32_t mods;
 	char keyname[64];
-	if (!parse_combo(l, combo, line, &mods, keyname)) {
+	if (!parse_combo(l, combo, at, &mods, keyname)) {
 		return;
 	}
 	xkb_keysym_t sym = xkb_keysym_from_name(keyname,
 		XKB_KEYSYM_CASE_INSENSITIVE);
 	if (sym == XKB_KEY_NoSymbol) {
-		warnf(l, line, "unknown key \"%s\" in \"%s\"", keyname, combo);
+		warnf(l, at, "unknown key \"%s\" in \"%s\"", keyname, combo);
 		return;
 	}
 	sym = xkb_keysym_to_lower(sym);
@@ -176,12 +177,12 @@ static void add_key(struct loader *l, const char *combo, const char *value,
 			command++;
 		}
 		if (!*command) {
-			warnf(l, line, "\"Exec\" needs a command after it");
+			warnf(l, at, "\"Exec\" needs a command after it");
 			return;
 		}
 		action = ACTION_EXEC;
 	} else {
-		warnf(l, line, "unknown action \"%s\"; use Terminal, Close, Quit, "
+		warnf(l, at, "unknown action \"%s\"; use Terminal, Close, Quit, "
 			"Exec command or None", value);
 		return;
 	}
@@ -204,10 +205,10 @@ static void add_key(struct loader *l, const char *combo, const char *value,
 }
 
 static void add_button(struct loader *l, const char *combo, const char *value,
-		int line) {
+		const struct conf_entry *at) {
 	uint32_t mods;
 	char name[64];
-	if (!parse_combo(l, combo, line, &mods, name)) {
+	if (!parse_combo(l, combo, at, &mods, name)) {
 		return;
 	}
 	uint32_t button;
@@ -218,7 +219,7 @@ static void add_button(struct loader *l, const char *combo, const char *value,
 	} else if (strcasecmp(name, "Right") == 0) {
 		button = BTN_RIGHT;
 	} else {
-		warnf(l, line, "unknown button \"%s\"; use Left, Middle or Right", name);
+		warnf(l, at, "unknown button \"%s\"; use Left, Middle or Right", name);
 		return;
 	}
 
@@ -230,7 +231,7 @@ static void add_button(struct loader *l, const char *combo, const char *value,
 	} else if (strcasecmp(value, "None") == 0) {
 		action = ACTION_NONE;
 	} else {
-		warnf(l, line, "unknown action \"%s\"; use Move, Resize or None", value);
+		warnf(l, at, "unknown action \"%s\"; use Move, Resize or None", value);
 		return;
 	}
 
@@ -269,7 +270,7 @@ static void load_string(struct loader *l, const struct conf *conf,
 		return;
 	}
 	if (!e->value[0]) {
-		warnf(l, e->line, "%s is empty; keeping \"%s\"", key, *out);
+		warnf(l, e, "%s is empty; keeping \"%s\"", key, *out);
 		return;
 	}
 	free(*out);
@@ -297,7 +298,7 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 			s->mod = mod;
 		} else {
 			char buf[32];
-			warnf(&l, e->line, "%s = \"%s\" is not Super, Alt, Ctrl or Shift "
+			warnf(&l, e, "%s = \"%s\" is not Super, Alt, Ctrl or Shift "
 				"joined with +; keeping \"%s\"", mod_key, e->value,
 				settings_mods_str(s->mod, buf, sizeof(buf)));
 		}
@@ -316,12 +317,12 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 					strcasecmp(c->key, "Terminal") != 0 &&
 					strcasecmp(c->key, "Modifier") != 0 &&
 					strcasecmp(c->key, "NestedModifier") != 0) {
-				warnf(&l, c->line, "unknown setting \"%s\" in General", c->key);
+				warnf(&l, c, "unknown setting \"%s\" in General", c->key);
 			}
 		} else if (strcasecmp(c->section, "Keys") == 0) {
-			add_key(&l, c->key, c->value, c->line);
+			add_key(&l, c->key, c->value, c);
 		} else if (strcasecmp(c->section, "Mouse") == 0) {
-			add_button(&l, c->key, c->value, c->line);
+			add_button(&l, c->key, c->value, c);
 		} else {
 			/* Report each unknown section once, at its first setting. */
 			bool seen = false;
@@ -329,7 +330,7 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 				seen = strcasecmp(conf->entries[j].section, c->section) == 0;
 			}
 			if (!seen) {
-				warnf(&l, c->line, "unknown section \"%s\"; use General, "
+				warnf(&l, c, "unknown section \"%s\"; use General, "
 					"Keys or Mouse", c->section);
 			}
 		}

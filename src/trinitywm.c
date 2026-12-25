@@ -1426,8 +1426,9 @@ static struct theme *load_theme(const char *name) {
 	return theme;
 }
 
-/* Read the settings from path, or from ~/.config/trinitywm/trinitywm.conf.
- * A missing file means the defaults. */
+/* Read the system settings, then the user's on top: path, or
+ * ~/.config/trinitywm/trinitywm.conf. The user's file holds only what they
+ * change. Missing files mean the built-in defaults. */
 static void load_settings(struct settings *settings, const char *path) {
 	char buf[4096];
 	if (!path) {
@@ -1445,10 +1446,19 @@ static void load_settings(struct settings *settings, const char *path) {
 	bool nested = getenv("WAYLAND_DISPLAY") || getenv("DISPLAY");
 
 	struct conf conf;
-	if (conf_parse_file(&conf, path, log_conf_warning, NULL)) {
+	conf_init(&conf);
+	const char *system[] = {TRINITYWM_SOURCE_CONFIG,
+		TRINITYWM_INSTALLED_CONFIG};
+	for (size_t i = 0; i < 2; i++) {
+		if (conf_add_file(&conf, system[i], log_conf_warning, NULL)) {
+			wlr_log(WLR_INFO, "System settings from %s", system[i]);
+			break;
+		}
+	}
+	if (conf_add_file(&conf, path, log_conf_warning, NULL)) {
 		wlr_log(WLR_INFO, "Settings from %s", path);
 	} else {
-		wlr_log(WLR_INFO, "No settings at %s; using the defaults", path);
+		wlr_log(WLR_INFO, "No settings at %s", path);
 	}
 	settings_load(settings, &conf, nested, path, log_conf_warning, NULL);
 	conf_finish(&conf);
