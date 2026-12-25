@@ -66,7 +66,8 @@ static struct wlr_buffer *buffer_from_cairo(cairo_surface_t *surface) {
  * "..." if it doesn't fit. Returns where the text ends, so a titlebar with
  * Width = "Title" can hug it. With draw false, only measures. */
 static double draw_title(cairo_t *cr, const struct theme *theme,
-		const char *title, int width, bool focused, bool draw) {
+		const char *title, int width, const struct theme_colour *colour,
+		bool draw) {
 	double left = theme->title.left;
 	double room = width - theme->title.left - theme->title.right;
 	if (room <= 0 || !title || !title[0]) {
@@ -93,9 +94,7 @@ static double draw_title(cairo_t *cr, const struct theme *theme,
 		x = left + room - logical.width;
 	}
 	if (draw) {
-		const struct theme_colour *c =
-			focused ? &theme->title.focused : &theme->title.unfocused;
-		cairo_set_source_rgba(cr, c->r, c->g, c->b, c->a);
+		cairo_set_source_rgba(cr, colour->r, colour->g, colour->b, colour->a);
 		/* Middle is where the middle of the text goes. */
 		cairo_move_to(cr, x - logical.x,
 			theme->title.middle - logical.height / 2.0);
@@ -155,6 +154,15 @@ static void set_drawn_parts_enabled(struct frame *frame, bool enabled) {
 	}
 }
 
+/* The picture for the frame's state: Attention wins over focus. */
+static cairo_surface_t *picture_for(const struct frame *frame,
+		const struct theme_picture *pic) {
+	if (frame->attention) {
+		return pic->attention;
+	}
+	return frame->focused ? pic->focused : pic->unfocused;
+}
+
 static void redraw(struct frame *frame) {
 	int width, height;
 	outer_size(frame, &width, &height);
@@ -174,6 +182,7 @@ static void redraw(struct frame *frame) {
 	if (frame->drawn && width == frame->drawn_width &&
 			height == frame->drawn_height &&
 			frame->focused == frame->drawn_focused &&
+			frame->attention == frame->drawn_attention &&
 			strcmp(title, frame->drawn_title) == 0) {
 		set_drawn_parts_enabled(frame, true);
 		return;
@@ -191,9 +200,11 @@ static void redraw(struct frame *frame) {
 	struct part parts[18];
 	size_t n = 0;
 	const struct theme_picture *pic = &theme->frame;
-	n += parts_nine_slice(parts + n,
-		frame->focused ? pic->focused : pic->unfocused, theme->image_scale,
-		pic->slice, 0, 0, width, height);
+	const struct theme_colour *colour = frame->attention ?
+		&theme->title.attention : frame->focused ? &theme->title.focused :
+		&theme->title.unfocused;
+	n += parts_nine_slice(parts + n, picture_for(frame, pic),
+		theme->image_scale, pic->slice, pic->fill, 0, 0, width, height);
 
 	/* The titlebar runs from Left to Right, or with Width = "Title" ends
 	 * just past the text (plus the room the picture's end piece gives). */
@@ -201,7 +212,7 @@ static void redraw(struct frame *frame) {
 	int bar_x = theme->titlebar.left;
 	int bar_w = width - theme->titlebar.left - theme->titlebar.right;
 	if (theme->titlebar.fit_title) {
-		double end = draw_title(cr, theme, title, width, frame->focused, false);
+		double end = draw_title(cr, theme, title, width, colour, false);
 		int fitted = ceil(end + (tp->focused ? tp->slice.right : 6)) - bar_x;
 		if (fitted < bar_w) {
 			bar_w = fitted;
@@ -210,13 +221,12 @@ static void redraw(struct frame *frame) {
 	frame->titlebar_width = bar_w > 0 ? bar_w : 0;
 	/* Optional titlebar pictures, laid over the frame. */
 	if (tp->focused && bar_w > 0) {
-		n += parts_nine_slice(parts + n,
-			frame->focused ? tp->focused : tp->unfocused, theme->image_scale,
-			tp->slice, bar_x, theme->titlebar.top, bar_w,
-			theme->titlebar.height);
+		n += parts_nine_slice(parts + n, picture_for(frame, tp),
+			theme->image_scale, tp->slice, tp->fill, bar_x,
+			theme->titlebar.top, bar_w, theme->titlebar.height);
 	}
 	parts_draw(cr, parts, n, theme->image_scale);
-	draw_title(cr, theme, title, width, frame->focused, true);
+	draw_title(cr, theme, title, width, colour, true);
 	cairo_destroy(cr);
 
 	struct wlr_buffer *buffer = buffer_from_cairo(surface);
@@ -232,6 +242,7 @@ static void redraw(struct frame *frame) {
 	frame->drawn_width = width;
 	frame->drawn_height = height;
 	frame->drawn_focused = frame->focused;
+	frame->drawn_attention = frame->attention;
 	free(frame->drawn_title);
 	frame->drawn_title = strdup(title);
 }
@@ -436,6 +447,11 @@ void frame_set_decorated(struct frame *frame, bool decorated) {
 
 void frame_set_focused(struct frame *frame, bool focused) {
 	frame->focused = focused;
+	redraw(frame);
+}
+
+void frame_set_attention(struct frame *frame, bool attention) {
+	frame->attention = attention;
 	redraw(frame);
 }
 

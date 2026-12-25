@@ -39,10 +39,19 @@ enum theme_button_state {
 	THEME_BUTTON_STATES,
 };
 
-/* A nine-slice picture: corners keep their shape, the strips stretch. */
+/* How a strip between two corners fills its length. */
+enum theme_fill {
+	THEME_FILL_STRETCH,
+	THEME_FILL_TILE,
+};
+
+/* A nine-slice picture: corners keep their shape, the strips stretch or
+ * tile. */
 struct theme_picture {
-	cairo_surface_t *focused, *unfocused; /* unfocused may equal focused */
+	/* unfocused and attention may equal focused */
+	cairo_surface_t *focused, *unfocused, *attention;
 	struct theme_box slice;
+	enum theme_fill fill[4];  /* left top right bottom strips */
 };
 
 struct theme_button {
@@ -71,7 +80,7 @@ struct theme {
 		int left, right, middle;
 		enum theme_align align;
 		char *font;
-		struct theme_colour focused, unfocused;
+		struct theme_colour focused, unfocused, attention;
 	} title;
 
 	struct theme_button close;    /* only Close works in milestone one */

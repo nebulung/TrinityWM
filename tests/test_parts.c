@@ -4,6 +4,7 @@
  * folder. */
 #include "../src/parts.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -106,7 +107,7 @@ static void compare(cairo_surface_t *image, double image_scale,
 			cr = cairo_create(b);
 			cairo_scale(cr, s, s);
 			struct part parts[9];
-			size_t n = parts_nine_slice(parts, image, image_scale, slice,
+			size_t n = parts_nine_slice(parts, image, image_scale, slice, NULL,
 				0, 0, w, h);
 			parts_draw(cr, parts, n, image_scale);
 			cairo_destroy(cr);
@@ -152,6 +153,26 @@ static void test_tile(void) {
 	cairo_surface_destroy(img);
 }
 
+/* Fill picks which of the nine parts tile: only the four strips. */
+static void test_nine_slice_fill(void) {
+	cairo_surface_t *img = blank(30, 30);
+	struct theme_box slice = {10, 10, 10, 10};
+	const enum theme_fill fill[4] = {THEME_FILL_TILE, THEME_FILL_STRETCH,
+		THEME_FILL_STRETCH, THEME_FILL_TILE};
+	struct part parts[9];
+	parts_nine_slice(parts, img, 1, slice, fill, 0, 0, 100, 100);
+	/* Row-major: 3 = left strip, 1 = top, 5 = right, 7 = bottom. */
+	for (int i = 0; i < 9; i++) {
+		bool tile = i == 3 || i == 7;
+		CHECK(parts[i].fill == (tile ? PART_TILE : PART_STRETCH));
+	}
+	parts_nine_slice(parts, img, 1, slice, NULL, 0, 0, 100, 100);
+	for (int i = 0; i < 9; i++) {
+		CHECK(parts[i].fill == PART_STRETCH);
+	}
+	cairo_surface_destroy(img);
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "usage: %s RELIQUARY_DIR\n", argv[0]);
@@ -159,6 +180,7 @@ int main(int argc, char **argv) {
 	}
 	test_reliquary(argv[1]);
 	test_tile();
+	test_nine_slice_fill();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;

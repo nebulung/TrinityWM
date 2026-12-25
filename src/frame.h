@@ -40,11 +40,12 @@ struct frame {
 	struct wlr_buffer *close_states[THEME_BUTTON_STATES];
 	bool close_hover, close_pressed;
 	bool decorated, focused;
+	bool attention;                   /* the window wants attention */
 	double scale;                     /* pixels per logical pixel to draw at */
 
 	/* What the picture was last drawn for, to redraw only on change. */
 	int drawn_width, drawn_height;
-	bool drawn_focused;
+	bool drawn_focused, drawn_attention;
 	char *drawn_title;
 	cairo_surface_t *drawn;           /* kept for hit testing */
 	int titlebar_width;               /* as drawn: may hug the title */
@@ -62,6 +63,8 @@ struct theme_box frame_border(const struct frame *frame);
 
 void frame_set_decorated(struct frame *frame, bool decorated);
 void frame_set_focused(struct frame *frame, bool focused);
+/* Show the theme's Attention look, for a window that wants attention. */
+void frame_set_attention(struct frame *frame, bool attention);
 void frame_set_scale(struct frame *frame, double scale);
 
 /* Place the view inside the frame and redraw if its size changed. Call it

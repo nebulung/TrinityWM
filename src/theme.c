@@ -106,10 +106,13 @@ static void clear_picture(struct theme_picture *p) {
 	if (p->unfocused && p->unfocused != p->focused) {
 		cairo_surface_destroy(p->unfocused);
 	}
+	if (p->attention && p->attention != p->focused) {
+		cairo_surface_destroy(p->attention);
+	}
 	if (p->focused) {
 		cairo_surface_destroy(p->focused);
 	}
-	p->focused = p->unfocused = NULL;
+	*p = (struct theme_picture){0};
 }
 
 static void clear_button(struct theme_button *b) {
@@ -129,6 +132,7 @@ static void use_builtin_frame(struct theme *t) {
 	set_builtin_layout(t);
 	t->frame.focused = draw_builtin_frame(t, true);
 	t->frame.unfocused = draw_builtin_frame(t, false);
+	t->frame.attention = t->frame.focused;
 	t->frame.slice = t->border;
 	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
 		t->close.image[i] = theme_draw_plain_button(t->close.width,
@@ -331,14 +335,14 @@ static void fit_slice(struct loader *ld, const char *section,
 }
 
 /* Each known section and its keys; anything else gets a warning. */
-static const char *const known_keys[][9] = {
+static const char *const known_keys[][12] = {
 	{"Theme", "Name", "Format"},
 	{"Frame", "Focused", "Unfocused", "ImageScale", "Border", "Slice",
-		"MinimumSize", "ClickThrough"},
+		"MinimumSize", "ClickThrough", "Fill", "Attention"},
 	{"Titlebar", "Left", "Right", "Top", "Height", "Width", "Focused",
-		"Unfocused", "Slice"},
+		"Unfocused", "Slice", "Fill", "Attention"},
 	{"Title", "Left", "Right", "Middle", "Align", "Font", "Focused",
-		"Unfocused"},
+		"Unfocused", "Attention"},
 	{"Buttons.Close", "Left", "Right", "Top", "Size", "Normal", "Unfocused",
 		"Hover", "Pressed"},
 	{"Resize", "Sides", "Outside", "Inside", "Corner"},
@@ -363,7 +367,7 @@ static void warn_unknown(struct loader *ld) {
 				continue;
 			}
 			known_section = true;
-			for (int k = 1; k < 9 && known_keys[s][k]; k++) {
+			for (int k = 1; k < 12 && known_keys[s][k]; k++) {
 				known = known || strcasecmp(e->key, known_keys[s][k]) == 0;
 			}
 		}
@@ -373,6 +377,53 @@ static void warn_unknown(struct loader *ld) {
 			warnf(ld, e, "unknown key \"%s\" in %s; skipped", e->key,
 				e->section);
 		}
+	}
+}
+
+/* Fill = "Stretch Tile Stretch Tile": one word per strip, left top right
+ * bottom. One word sets all four. */
+static void get_fill(struct loader *ld, const char *section,
+		enum theme_fill out[4]) {
+	const struct conf_entry *e = find(ld, section, "Fill");
+	if (!e) {
+		return;
+	}
+	enum theme_fill fill[4];
+	int n = 0;
+	const char *s = e->value;
+	while (*s) {
+		while (*s == ' ' || *s == '\t') {
+			s++;
+		}
+		if (!*s) {
+			break;
+		}
+		const char *w = s;
+		while (*s && *s != ' ' && *s != '\t') {
+			s++;
+		}
+		size_t len = s - w;
+		if (n == 4) {
+			n = -1;
+			break;
+		}
+		if (len == 7 && strncasecmp(w, "Stretch", 7) == 0) {
+			fill[n++] = THEME_FILL_STRETCH;
+		} else if (len == 4 && strncasecmp(w, "Tile", 4) == 0) {
+			fill[n++] = THEME_FILL_TILE;
+		} else {
+			n = -1;
+			break;
+		}
+	}
+	if (n != 1 && n != 4) {
+		warnf(ld, e, "%s Fill: expected Stretch or Tile, once or four times "
+			"(left top right bottom), got \"%s\"; skipped", section,
+			e->value);
+		return;
+	}
+	for (int i = 0; i < 4; i++) {
+		out[i] = fill[n == 1 ? 0 : i];
 	}
 }
 
@@ -402,6 +453,11 @@ static void load_frame(struct loader *ld) {
 	if (!t->frame.unfocused) {
 		t->frame.unfocused = t->frame.focused;
 	}
+	t->frame.attention = get_image(ld, "Frame", "Attention");
+	if (!t->frame.attention) {
+		t->frame.attention = t->frame.focused;
+	}
+	get_fill(ld, "Frame", t->frame.fill);
 
 	get_box(ld, "Frame", "Border", &t->border);
 	t->frame.slice = t->border;
@@ -440,6 +496,11 @@ static void load_frame(struct loader *ld) {
 		if (!tp->unfocused) {
 			tp->unfocused = tp->focused;
 		}
+		tp->attention = get_image(ld, "Titlebar", "Attention");
+		if (!tp->attention) {
+			tp->attention = tp->focused;
+		}
+		get_fill(ld, "Titlebar", tp->fill);
 		get_box(ld, "Titlebar", "Slice", &tp->slice);
 		fit_slice(ld, "Titlebar", &tp->slice, tp->focused, t->image_scale);
 	}
@@ -566,14 +627,17 @@ struct theme *theme_load_dir(const char *dir, conf_warn_fn warn, void *data) {
 	t->image_scale = 1;
 	const struct conf_entry *e = find(&ld, "Theme", "Name");
 	t->name = strdup(e ? e->value : dir);
-	if ((e = find(&ld, "Theme", "Format")) && strcmp(e->value, "1") != 0) {
+	if ((e = find(&ld, "Theme", "Format")) && strcmp(e->value, "1") != 0 &&
+			strcmp(e->value, "2") != 0) {
 		warnf(&ld, e, "Theme Format \"%s\" is newer than this "
-			"TrinityWM understands (1); loading what it can", e->value);
+			"TrinityWM understands (2); loading what it can", e->value);
 	}
 	e = find(&ld, "Title", "Font");
 	t->title.font = strdup(e ? e->value : "Sans Bold 10");
 	get_colour(&ld, "Title", "Focused", &t->title.focused);
 	get_colour(&ld, "Title", "Unfocused", &t->title.unfocused);
+	t->title.attention = t->title.focused;
+	get_colour(&ld, "Title", "Attention", &t->title.attention);
 
 	warn_unknown(&ld);
 	load_frame(&ld);

@@ -180,6 +180,45 @@ static void test_broken_conf(void) {
 	theme_destroy(t);
 }
 
+/* Format 2 frame keys: Fill and Attention, with their fallbacks. */
+static void test_fill_attention(void) {
+	fresh_copy();
+	write_conf(
+		"Theme { Format = \"2\" }\n"
+		"Frame {\n"
+		"    Focused = \"frame-focused.png\"\n"
+		"    Attention = \"frame-unfocused.png\"\n"
+		"    Fill = \"Stretch Tile stretch TILE\"\n"
+		"}\n"
+		"Title { Focused = \"#ffffff\" Attention = \"#ff0000\" }\n");
+	struct theme *t = load(tmp);
+	CHECK(warnings == 0);
+	CHECK(t->frame.attention && t->frame.attention != t->frame.focused);
+	CHECK(t->frame.fill[0] == THEME_FILL_STRETCH);
+	CHECK(t->frame.fill[1] == THEME_FILL_TILE);
+	CHECK(t->frame.fill[2] == THEME_FILL_STRETCH);
+	CHECK(t->frame.fill[3] == THEME_FILL_TILE);
+	CHECK(t->title.attention.r == 1 && t->title.attention.g == 0);
+	theme_destroy(t);
+
+	/* Without them: Attention falls back to Focused, Fill to Stretch. One
+	 * word sets all four. A bad Fill warns and is skipped. */
+	write_conf(
+		"Frame { Focused = \"frame-focused.png\" Fill = \"Tile\" }\n"
+		"Titlebar { Focused = \"frame-focused.png\" Fill = \"Tile Wobble\" }\n"
+		"Title { Focused = \"#00ff00\" }\n");
+	t = load(tmp);
+	CHECK(warnings == 1);
+	CHECK(t->frame.attention == t->frame.focused);
+	CHECK(t->titlebar.picture.attention == t->titlebar.picture.focused);
+	for (int i = 0; i < 4; i++) {
+		CHECK(t->frame.fill[i] == THEME_FILL_TILE);
+		CHECK(t->titlebar.picture.fill[i] == THEME_FILL_STRETCH);
+	}
+	CHECK(t->title.attention.g == 1);
+	theme_destroy(t);
+}
+
 static void test_search(void) {
 	char parent[512];
 	snprintf(parent, sizeof(parent), "%s/..", reliquary);
@@ -212,6 +251,7 @@ int main(int argc, char *argv[]) {
 	test_missing_pictures();
 	test_broken_picture();
 	test_broken_conf();
+	test_fill_attention();
 	test_search();
 	for (int i = 0; files[i]; i++) {
 		char path[512];

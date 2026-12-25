@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "parts.h"
 
+#include <stdbool.h>
+
 static void draw_stretched(cairo_t *cr, const struct part *p) {
 	/* Drawing from a sub-surface with EXTEND_PAD keeps the stretched pixels
 	 * from bleeding in from the neighbouring piece. */
@@ -54,8 +56,8 @@ void parts_draw(cairo_t *cr, const struct part *parts, size_t count,
 }
 
 size_t parts_nine_slice(struct part out[9], cairo_surface_t *image,
-		double scale, struct theme_box slice, double x, double y, double w,
-		double h) {
+		double scale, struct theme_box slice, const enum theme_fill fill[4],
+		double x, double y, double w, double h) {
 	double iw = cairo_image_surface_get_width(image);
 	double ih = cairo_image_surface_get_height(image);
 	/* Logical sizes of the left/right and top/bottom pieces. If the area is
@@ -81,14 +83,18 @@ size_t parts_nine_slice(struct part out[9], cairo_surface_t *image,
 	double dws[3] = {l, w - l - r, r};
 	double dys[3] = {y, y + t, y + h - b};
 	double dhs[3] = {t, h - t - b, b};
+	/* Which fill[] entry each strip uses; -1 for corners and centre. */
+	static const int strip[3][3] = {{-1, 1, -1}, {0, -1, 2}, {-1, 3, -1}};
 	size_t n = 0;
 	for (int row = 0; row < 3; row++) {
 		for (int col = 0; col < 3; col++) {
+			int k = strip[row][col];
+			bool tile = fill && k >= 0 && fill[k] == THEME_FILL_TILE;
 			out[n++] = (struct part){
 				.image = image,
 				.sx = sxs[col], .sy = sys[row], .sw = sws[col], .sh = shs[row],
 				.dx = dxs[col], .dy = dys[row], .dw = dws[col], .dh = dhs[row],
-				.fill = PART_STRETCH,
+				.fill = tile ? PART_TILE : PART_STRETCH,
 			};
 		}
 	}
