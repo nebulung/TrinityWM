@@ -141,17 +141,23 @@ static void test_new_props(void) {
 		"  \"app_id=a\" { DisallowedActions = \"Close Move\" Monitor = \"2\" }\n"
 		"  \"app_id=b\" { AllowedActions = \"Move\" Variant = \"none\" }\n"
 		"  \"app_id=c\" { Variant = \"Wobbly\" CfgDeny = \"Kill\" }\n"
+		"  \"app_id=a\" { Opacity = \"100 80\" }\n"
+		"  \"app_id=b\" { Opacity = \"90%\" }\n"
+		"  \"app_id=c\" { Opacity = \"150\" }\n"
 		"}\n");
-	CHECK(warnings == 2);
+	CHECK(warnings == 3);
 	struct rule_props p = match(&r, "a", "", RULE_ON_NEW, false);
 	CHECK(p.variants == (1 << RULE_VARIANT_BORDERLESS | 1 << RULE_VARIANT_DIALOG));
 	CHECK(p.deny == RULE_DENY_ACTIVATE);
 	CHECK(p.allowed == (RULE_ACT_ALL & ~(RULE_ACT_CLOSE | RULE_ACT_MOVE)));
 	CHECK(p.monitor && strcmp(p.monitor, "2") == 0);
+	CHECK(p.opacity == 100 && p.opacity_unfocused == 80);
 	p = match(&r, "b", "", RULE_ON_NEW, false);
 	CHECK(p.variants == 0 && p.allowed == RULE_ACT_MOVE && !p.monitor);
+	CHECK(p.opacity == 90 && p.opacity_unfocused == 90);
 	p = match(&r, "c", "", RULE_ON_NEW, false);
 	CHECK(p.variants != -1 && p.deny == RULE_DENY_ACTIVATE); /* kept */
+	CHECK(p.opacity == -1);
 	rules_finish(&r);
 }
 

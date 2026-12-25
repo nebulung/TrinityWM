@@ -267,8 +267,12 @@ static void frame_set_dialog(struct view *view) {
 	struct xdg_view *xv = wl_container_of(view, xv, view);
 	struct frame *f = view->frame;
 	bool dialog = xv->xdg_toplevel->parent != NULL;
-	if (f->view == view &&
-			(f->dialog != dialog || f->rule_variants != view->rule_variants)) {
+	if (f->view != view) {
+		return;
+	}
+	f->opacity_focused = view->opacity_focused;
+	f->opacity_unfocused = view->opacity_unfocused;
+	if (f->dialog != dialog || f->rule_variants != view->rule_variants) {
 		f->dialog = dialog;
 		f->rule_variants = view->rule_variants;
 		frame_update_variant(f);
@@ -1130,9 +1134,16 @@ static bool apply_rules(struct view *view, const struct rule_props *p) {
 			return false;
 		}
 	}
+	if (p->opacity >= 0) {
+		view->opacity_focused = p->opacity / 100.0f;
+		view->opacity_unfocused = p->opacity_unfocused / 100.0f;
+	}
 	if (p->variants >= 0) {
 		view->rule_variants = (unsigned)p->variants;
+	}
+	if (p->variants >= 0 || p->opacity >= 0) {
 		frame_set_dialog(view);
+		frame_update(view->frame);
 	}
 	if (p->deny >= 0) {
 		view->rule_deny = (unsigned)p->deny;
@@ -3723,6 +3734,7 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	view->impl = &xdg_view_impl;
 	view->rule_decor = -1;
 	view->rule_allowed = RULE_ACT_ALL;
+	view->opacity_focused = view->opacity_unfocused = 1;
 	view->server = server;
 	view->id = ++server->last_view_id;
 	wl_list_init(&view->link);
@@ -3795,7 +3807,7 @@ static struct theme *load_theme(const char *name, int *problems) {
 }
 
 /* Read the system settings, then the user's on top: path, or
- * ~/.config/trinitywm/trinitywm.conf. The user's file holds only what they
+ * ~/.config/trinitywm/trinitywm.conf, then the quirks file's rules. The user's file holds only what they
  * change. Missing files mean the built-in defaults. */
 static void load_settings(struct settings *settings, const char *path,
 		int *problems) {
@@ -3828,6 +3840,15 @@ static void load_settings(struct settings *settings, const char *path,
 		wlr_log(WLR_INFO, "Settings from %s", path);
 	} else {
 		wlr_log(WLR_INFO, "No settings at %s", path);
+	}
+	/* Rules for apps that misbehave, after the user's own. */
+	const char *quirks[] = {TRINITYWM_SOURCE_QUIRKS,
+		TRINITYWM_INSTALLED_QUIRKS};
+	for (size_t i = 0; i < 2; i++) {
+		if (conf_add_file(&conf, quirks[i], log_conf_warning, problems)) {
+			wlr_log(WLR_INFO, "Quirks from %s", quirks[i]);
+			break;
+		}
 	}
 	settings_load(settings, &conf, nested, path, log_conf_warning, problems);
 	conf_finish(&conf);

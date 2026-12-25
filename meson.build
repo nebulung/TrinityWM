@@ -23,8 +23,12 @@ add_project_arguments(
   '-DTRINITYWM_SOURCE_CONFIG="@0@"'.format(
     meson.project_source_root() / 'config/trinitywm.conf'),
   '-DTRINITYWM_INSTALLED_CONFIG="@0@"'.format(config_dir / 'trinitywm.conf'),
+  '-DTRINITYWM_SOURCE_QUIRKS="@0@"'.format(
+    meson.project_source_root() / 'config/quirks.conf'),
+  '-DTRINITYWM_INSTALLED_QUIRKS="@0@"'.format(config_dir / 'quirks.conf'),
   language: 'c')
-install_data('config/trinitywm.conf', install_dir: config_dir)
+install_data('config/trinitywm.conf', 'config/quirks.conf',
+  install_dir: config_dir)
 
 wlroots = dependency('wlroots', version: ['>=0.17.0', '<0.18.0'])
 wayland_server = dependency('wayland-server')

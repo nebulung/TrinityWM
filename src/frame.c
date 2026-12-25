@@ -470,6 +470,7 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 		const struct theme *theme) {
 	struct frame *frame = calloc(1, sizeof(*frame));
 	frame->view = view;
+	frame->opacity_focused = frame->opacity_unfocused = 1;
 	frame->base = frame->theme = theme;
 	frame->scale = 1;
 	frame->layer = FRAME_LAYER_NORMAL;
@@ -589,6 +590,24 @@ void frame_destroy(struct frame *frame) {
 	free(frame);
 }
 
+static void set_buffer_opacity(struct wlr_scene_buffer *buffer, int sx,
+		int sy, void *data) {
+	(void)sx, (void)sy;
+	float opacity = *(float *)data;
+	if (buffer->opacity != opacity) {
+		wlr_scene_buffer_set_opacity(buffer, opacity);
+	}
+}
+
+/* Every part of the frame and its window at the rule's Opacity. Run after
+ * each commit, so surfaces the app adds later get it too. */
+static void apply_opacity(struct frame *frame) {
+	float opacity = frame->focused ? frame->opacity_focused :
+		frame->opacity_unfocused;
+	wlr_scene_node_for_each_buffer(&frame->tree->node, set_buffer_opacity,
+		&opacity);
+}
+
 void frame_update(struct frame *frame) {
 	if (!frame->view) {
 		return;
@@ -607,6 +626,7 @@ void frame_update(struct frame *frame) {
 			view == frame->view && !frame->shaded);
 	}
 	redraw(frame);
+	apply_opacity(frame);
 }
 
 static void frame_set_decorated(struct frame *frame, bool decorated) {
@@ -626,6 +646,7 @@ static void frame_set_decorated(struct frame *frame, bool decorated) {
 void frame_set_focused(struct frame *frame, bool focused) {
 	frame->focused = focused;
 	redraw(frame);
+	apply_opacity(frame);
 }
 
 void frame_set_attention(struct frame *frame, bool attention) {

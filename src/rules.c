@@ -56,7 +56,7 @@ static void props_init(struct rule_props *p) {
 	*p = (struct rule_props){
 		.maximized = -1, .fullscreen = -1, .iconified = -1, .shaded = -1,
 		.decor = -1, .focus = -1, .layer = -1, .variants = -1,
-		.deny = -1, .allowed = -1,
+		.deny = -1, .allowed = -1, .opacity = -1, .opacity_unfocused = -1,
 	};
 }
 
@@ -361,7 +361,7 @@ bad:
 /* Properties from the plan that aren't built yet: refused by name, so the
  * warning says so. */
 static const char *const planned[] = {
-	"Workspace", "Sticky", "Opacity", "Skip", "Decoration",
+	"Workspace", "Sticky", "Skip", "Decoration",
 };
 
 static void load_prop(struct loader *l, struct rule *r) {
@@ -441,6 +441,29 @@ static void load_prop(struct loader *l, struct rule *r) {
 		p->allowed = bits >= 0 ? RULE_ACT_ALL & ~bits : p->allowed;
 	} else if (strcasecmp(k, "Title") == 0) {
 		parse_title(l, r, v);
+	} else if (strcasecmp(k, "Opacity") == 0) {
+		/* "focused [unfocused]", in percent. */
+		char *end;
+		long f = strtol(v, &end, 10), u = f;
+		if (end != v && *end == '%') {
+			end++;
+		}
+		const char *rest = end + strspn(end, " \t");
+		if (end != v && *rest) {
+			u = strtol(rest, &end, 10);
+			if (end == rest) {
+				u = -1;
+			} else if (*end == '%') {
+				end++;
+			}
+		}
+		if (end == v || *end || f < 0 || f > 100 || u < 0 || u > 100) {
+			warnf(l, "Opacity = \"%s\": use a percent such as 90, or "
+				"focused and unfocused such as \"100 80\"", v);
+		} else {
+			p->opacity = (int)f;
+			p->opacity_unfocused = (int)u;
+		}
 	} else if (strcasecmp(k, "Monitor") == 0) {
 		free(r->monitor);
 		r->monitor = strdup(v);
@@ -542,6 +565,10 @@ void rules_match(const struct rules *r, const char *app_id, const char *title,
 		MERGE(variants);
 		MERGE(deny);
 		MERGE(allowed);
+		if (p->opacity != -1) {
+			out->opacity = p->opacity;
+			out->opacity_unfocused = p->opacity_unfocused;
+		}
 		if (p->monitor) {
 			out->monitor = p->monitor;
 		}

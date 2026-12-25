@@ -98,6 +98,8 @@ struct rule_props {
 	int deny;           /* RULE_DENY_* bits */
 	int allowed;        /* RULE_ACT_* bits */
 	const char *monitor; /* a number from 1, or an output's name */
+	int opacity;        /* percent when focused; -1 to leave alone */
+	int opacity_unfocused; /* percent otherwise */
 	struct place_list placement; /* len 0: the usual list */
 };
 

@@ -71,6 +71,8 @@ struct frame {
 	bool attention;                   /* the window wants attention */
 	bool dialog;                      /* the shown tab is a dialog */
 	unsigned rule_variants;           /* the shown tab's rule Variant */
+	float opacity_focused, opacity_unfocused; /* the shown tab's rule
+	                                   * Opacity, 0 to 1 */
 
 	/* The window's state. The frame draws shaded and fullscreen; the rest
 	 * is kept here for the window manager and for toggled buttons. */

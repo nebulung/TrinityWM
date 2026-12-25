@@ -56,6 +56,7 @@ struct view {
 	                                    * as 1 << enum theme_variant */
 	unsigned rule_deny;                /* RULE_DENY_*: app requests refused */
 	unsigned rule_allowed;             /* RULE_ACT_*: actions allowed */
+	float opacity_focused, opacity_unfocused; /* a rule's Opacity, 0-1 */
 	char *shown_title;                 /* its title as a Title rule
 	                                    * rewrote it, or NULL */
 };
