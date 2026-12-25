@@ -559,6 +559,15 @@ static void load_number(struct loader *l, const struct conf *conf,
 	*out = (int)v;
 }
 
+static void load_bool(struct loader *l, const struct conf *conf,
+		const char *key, bool *out) {
+	const struct conf_entry *e = general(conf, key);
+	if (e && !parse_bool(e->value, out)) {
+		warnf(l, e, "%s = \"%s\": use yes or no; keeping %s", key,
+			e->value, *out ? "yes" : "no");
+	}
+}
+
 static bool section_is(const char *section, const char *name) {
 	size_t len = strlen(name);
 	return strncasecmp(section, name, len) == 0 &&
@@ -569,7 +578,8 @@ static const char *const general_keys[] = {
 	"Theme", "Terminal", "Modifier", "NestedModifier", "ChainQuitKey",
 	"ChainTimeout", "ChainPopupDelay", "DoubleClickTime", "DragThreshold",
 	"Placement", "PlaceOn", "EdgeAttract", "EdgeResist", "WindowAttract",
-	"WindowResist",
+	"WindowResist", "FocusNew", "FocusNewChild", "FocusDelay",
+	"RaiseAfterClose",
 };
 
 static void load_entries(struct loader *l, const struct conf *conf) {
@@ -614,6 +624,8 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 		.placement = { { PLACE_CENTERED_ON_PARENT, PLACE_SMART }, 2 },
 		.place_on = SETTINGS_PLACE_ON_MOUSE,
 		.snap = { 10, 20, 10, 10 },
+		.focus_new = true,
+		.focus_new_child = true,
 	};
 	struct loader l = { s, name, warn, data };
 
@@ -632,7 +644,23 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 	load_number(&l, conf, "EdgeResist", 500, false, &s->snap.edge_resist);
 	load_number(&l, conf, "WindowAttract", 500, false, &s->snap.window_attract);
 	load_number(&l, conf, "WindowResist", 500, false, &s->snap.window_resist);
-	const struct conf_entry *pe = general(conf, "Placement");
+	load_bool(&l, conf, "FocusNew", &s->focus_new);
+	load_bool(&l, conf, "FocusNewChild", &s->focus_new_child);
+	load_number(&l, conf, "FocusDelay", 10000, false, &s->focus_delay);
+	const struct conf_entry *pe = general(conf, "RaiseAfterClose");
+	if (pe) {
+		if (strcasecmp(pe->value, "Never") == 0) {
+			s->raise_after_close = SETTINGS_RAISE_NEVER;
+		} else if (strcasecmp(pe->value, "Always") == 0) {
+			s->raise_after_close = SETTINGS_RAISE_ALWAYS;
+		} else if (strcasecmp(pe->value, "IfCovered") == 0) {
+			s->raise_after_close = SETTINGS_RAISE_IF_COVERED;
+		} else {
+			warnf(&l, pe, "RaiseAfterClose = \"%s\": use Never, Always "
+				"or IfCovered", pe->value);
+		}
+	}
+	pe = general(conf, "Placement");
 	char bad[64];
 	if (pe && !place_parse(pe->value, &s->placement, bad, sizeof(bad))) {
 		warnf(&l, pe, "Placement: \"%s\" isn't a method; use Smart, "

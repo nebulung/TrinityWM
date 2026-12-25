@@ -36,6 +36,8 @@ enum action_type {
 	ACTION_FOCUS,
 	ACTION_RAISE,
 	ACTION_LOWER,
+	ACTION_UNFOCUS,
+	ACTION_FOCUSTOBOTTOM,
 	ACTION_MOVE,        /* drag the window; from a key, with the arrows */
 	ACTION_RESIZE,      /* drag the nearest corner; from a key, arrows */
 	ACTION_RECONFIGURE, /* reload settings and theme */

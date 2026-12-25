@@ -80,6 +80,13 @@ enum settings_place_on {
 	SETTINGS_PLACE_ON_PRIMARY, /* the first one */
 };
 
+/* Whether the window focused after a close is raised too. */
+enum settings_raise_after_close {
+	SETTINGS_RAISE_NEVER,
+	SETTINGS_RAISE_ALWAYS,
+	SETTINGS_RAISE_IF_COVERED, /* only when another window overlaps it */
+};
+
 struct settings {
 	struct rules rules;
 	char *theme;
@@ -98,6 +105,10 @@ struct settings {
 	struct place_list placement; /* where new windows open */
 	enum settings_place_on place_on;
 	struct snap_config snap;  /* EdgeAttract, EdgeResist, WindowAttract, WindowResist */
+	bool focus_new;           /* new windows take focus */
+	bool focus_new_child;     /* so do new dialogs of the focused window */
+	int focus_delay;          /* ms before a window's Enter actions run */
+	enum settings_raise_after_close raise_after_close;
 };
 
 /* Fill s from conf, which may be empty. nested picks NestedModifier over

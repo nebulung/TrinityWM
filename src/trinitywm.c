@@ -191,6 +191,9 @@ struct trinitywm_server {
 	 * desktop when NULL. Unknown until the pointer first moves. */
 	bool hover_known;
 	struct view *hover_view;
+	/* A window's Enter actions, waiting FocusDelay ms; NULL: none. */
+	struct view *enter_pending;
+	struct wl_event_source *enter_timer;
 	int scroll_acc; /* wheel steps in 120ths, for Up and Down */
 
 	struct wlr_output_layout *output_layout;
@@ -287,6 +290,7 @@ static void focus_view(struct view *view) {
 		/* Focusing an iconified window brings it back. */
 		view->frame->iconified = false;
 		wlr_scene_node_set_enabled(&view->frame->tree->node, true);
+		wlr_scene_node_raise_to_top(&view->frame->tree->node);
 	}
 	if (!wl_list_empty(&server->views)) {
 		struct view *prev = wl_container_of(server->views.next, prev, link);
@@ -306,8 +310,7 @@ static void focus_view(struct view *view) {
 		}
 	}
 	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(seat);
-	/* Move the view's frame to the front */
-	wlr_scene_node_raise_to_top(&view->frame->tree->node);
+	/* To the front of the focus order. Raising is separate. */
 	wl_list_remove(&view->link);
 	wl_list_insert(&server->views, &view->link);
 	/* Activate the new view */
@@ -324,13 +327,83 @@ static void focus_view(struct view *view) {
 	}
 }
 
-/* The focused view, which is always at the front of the list, or NULL. */
+static void raise_view(struct view *view) {
+	if (view) {
+		wlr_scene_node_raise_to_top(&view->frame->tree->node);
+	}
+}
+
+static void focus_raise(struct view *view) {
+	focus_view(view);
+	raise_view(view);
+}
+
+/* The focused view, which is always at the front of the list, or NULL:
+ * none, or Unfocus took focus away. */
 static struct view *focused_view(struct trinitywm_server *server) {
 	if (wl_list_empty(&server->views)) {
 		return NULL;
 	}
 	struct view *view = wl_container_of(server->views.next, view, link);
-	return view;
+	return view->frame->focused ? view : NULL;
+}
+
+/* No window has the keyboard. */
+static void unfocus_all(struct trinitywm_server *server) {
+	struct view *view = focused_view(server);
+	if (view) {
+		view->impl->set_activated(view, false);
+		frame_set_focused(view->frame, false);
+	}
+	wlr_seat_keyboard_notify_clear_focus(server->seat);
+}
+
+/* How high a frame is: its layer first, then its place in the layer. */
+static bool frame_is_above(struct frame *a, struct frame *b) {
+	struct wlr_scene_node *na = &a->tree->node, *nb = &b->tree->node;
+	if (na->parent != nb->parent) {
+		int la = a->fullscreen ? FRAME_LAYER_FULLSCREEN : (int)a->layer;
+		int lb = b->fullscreen ? FRAME_LAYER_FULLSCREEN : (int)b->layer;
+		return la > lb;
+	}
+	for (struct wl_list *l = nb->link.next; l != &nb->parent->children;
+			l = l->next) {
+		if (l == &na->link) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static struct wlr_box outer_box(struct view *view);
+
+/* Whether another shown window overlaps view from above. */
+static bool view_is_covered(struct view *view) {
+	struct wlr_box box = outer_box(view), o, both;
+	struct view *v;
+	wl_list_for_each(v, &view->server->views, link) {
+		if (v->frame == view->frame || v != v->frame->view ||
+				v->frame->iconified || !frame_is_above(v->frame, view->frame)) {
+			continue;
+		}
+		o = outer_box(v);
+		if (wlr_box_intersection(&both, &box, &o)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Whether a window's Enter focuses it: sloppy focus. */
+static bool focus_follows_mouse(struct trinitywm_server *server) {
+	const struct mouse_binding *b = settings_find_mouse(&server->settings,
+		MOUSE_FRAME, MOUSE_ENTER, 0, 0);
+	for (size_t i = 0; b && i < b->actions.len; i++) {
+		if (b->actions.v[i].type == ACTION_FOCUS) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static void keyboard_handle_modifiers(
@@ -533,6 +606,34 @@ static void view_set_shaded(struct view *view, bool shaded) {
 	}
 }
 
+/* After the focused window closes or is iconified: with sloppy focus the
+ * window under the pointer, else the last one focused. RaiseAfterClose
+ * says whether it is raised too. */
+static void focus_fallback(struct trinitywm_server *server) {
+	struct view *next = NULL;
+	if (focus_follows_mouse(server)) {
+		double sx, sy;
+		struct wlr_surface *surface;
+		next = view_at(server, server->cursor->x, server->cursor->y, NULL,
+			&surface, &sx, &sy);
+		next = next ? next->frame->view : NULL;
+	}
+	if (!next) {
+		next = next_focus(server);
+	}
+	if (!next) {
+		wlr_seat_keyboard_notify_clear_focus(server->seat);
+		return;
+	}
+	enum settings_raise_after_close r = server->settings.raise_after_close;
+	bool raise = r == SETTINGS_RAISE_ALWAYS ||
+		(r == SETTINGS_RAISE_IF_COVERED && view_is_covered(next));
+	focus_view(next);
+	if (raise) {
+		raise_view(next);
+	}
+}
+
 /* Hide the window and give focus to the next one. Focusing it again
  * brings it back. */
 static void view_iconify(struct view *view) {
@@ -559,12 +660,7 @@ static void view_iconify(struct view *view) {
 		wl_list_insert(server->views.prev, &tab->link);
 	}
 	if (was_focused) {
-		struct view *next = next_focus(server);
-		if (next) {
-			focus_view(next);
-		} else {
-			wlr_seat_keyboard_notify_clear_focus(server->seat);
-		}
+		focus_fallback(server);
 	}
 }
 
@@ -877,7 +973,7 @@ static void detach_to(struct view *view, struct wlr_box o) {
 	view->impl->set_maximized(view, false, false);
 	view->impl->set_fullscreen(view, false);
 	set_outer_box(view, o);
-	focus_view(view);
+	focus_raise(view);
 }
 
 /* Detach, a little below and right; split, sharing the frame's room: the
@@ -951,7 +1047,7 @@ static void drop_tab(struct trinitywm_server *server) {
 		struct view *after = hit.part == FRAME_PART_TITLEBAR && hit.tab ?
 			hit.tab : NULL;
 		move_to_frame(view, under->frame, after);
-		focus_view(view);
+		focus_raise(view);
 	} else if (under) {
 		struct frame_hit hit = frame_hit_at(from, x, y);
 		if (hit.part == FRAME_PART_TITLEBAR && hit.tab) {
@@ -1044,13 +1140,29 @@ static bool run_list(struct trinitywm_server *server,
 			focus_view(view);
 			break;
 		case ACTION_RAISE:
-			if (view) {
-				wlr_scene_node_raise_to_top(&view->frame->tree->node);
-			}
+			raise_view(view);
 			break;
 		case ACTION_LOWER:
 			if (view) {
 				wlr_scene_node_lower_to_bottom(&view->frame->tree->node);
+			}
+			break;
+		case ACTION_UNFOCUS:
+			unfocus_all(server);
+			break;
+		case ACTION_FOCUSTOBOTTOM:
+			/* To the end of the focus order; if it had focus, the
+			 * window before it takes over. */
+			if (view && view->mapped) {
+				bool had = focused_view(server) == view;
+				if (had) {
+					unfocus_all(server);
+				}
+				wl_list_remove(&view->link);
+				wl_list_insert(server->views.prev, &view->link);
+				if (had) {
+					focus_view(next_focus(server));
+				}
 			}
 			break;
 		case ACTION_MOVE:
@@ -1147,7 +1259,7 @@ static bool run_list(struct trinitywm_server *server,
 			break;
 		case ACTION_ACTIVATECLIENTREL:
 			if (view) {
-				focus_view(frame_view_rel(view->frame, view, a->value));
+				focus_raise(frame_view_rel(view->frame, view, a->value));
 			}
 			break;
 		case ACTION_ACTIVATECLIENTNUM:
@@ -1155,7 +1267,7 @@ static bool run_list(struct trinitywm_server *server,
 					a->value <= frame_count_views(view->frame)) {
 				struct view *first = wl_container_of(
 					view->frame->views.next, first, tab_link);
-				focus_view(frame_view_rel(view->frame, first, a->value - 1));
+				focus_raise(frame_view_rel(view->frame, first, a->value - 1));
 			}
 			break;
 		case ACTION_MOVECLIENTREL:
@@ -1195,7 +1307,7 @@ static bool run_list(struct trinitywm_server *server,
 					v->marked = false;
 				}
 				view->marked = false;
-				focus_view(view);
+				focus_raise(view);
 			}
 			break;
 		case ACTION_TOGGLETAGGED:
@@ -1215,7 +1327,7 @@ static bool run_list(struct trinitywm_server *server,
 					a->type == ACTION_ATTACHCLIENTINNEXTFRAME ? 1 : -1);
 				if (to) {
 					move_to_frame(view, to, NULL);
-					focus_view(view);
+					focus_raise(view);
 				}
 			}
 			break;
@@ -2151,6 +2263,18 @@ static void fire_press(struct trinitywm_server *server, enum mouse_event event) 
 		server->press.button, server->press.view);
 }
 
+/* FocusDelay is up: the window's Enter actions run. */
+static int enter_timeout(void *data) {
+	struct trinitywm_server *server = data;
+	struct view *view = server->enter_pending;
+	server->enter_pending = NULL;
+	if (view && view->mapped) {
+		fire_mouse(server, MOUSE_FRAME, MOUSE_ENTER, keyboard_mods(server), 0,
+			view);
+	}
+	return 0;
+}
+
 /* Enter and Leave, when the pointer moves onto another window or the
  * desktop. */
 static void update_hover(struct trinitywm_server *server, struct view *view) {
@@ -2158,13 +2282,23 @@ static void update_hover(struct trinitywm_server *server, struct view *view) {
 		return;
 	}
 	uint32_t mods = keyboard_mods(server);
-	if (server->hover_known) {
+	if (server->enter_pending) {
+		/* Left before its Enter ran: neither runs. */
+		server->enter_pending = NULL;
+		wl_event_source_timer_update(server->enter_timer, 0);
+	} else if (server->hover_known) {
 		struct view *old = server->hover_view;
 		fire_mouse(server, old ? MOUSE_FRAME : MOUSE_ROOT, MOUSE_LEAVE, mods,
 			0, old);
 	}
 	server->hover_known = true;
 	server->hover_view = view;
+	if (view && server->settings.focus_delay > 0) {
+		server->enter_pending = view;
+		wl_event_source_timer_update(server->enter_timer,
+			server->settings.focus_delay);
+		return;
+	}
 	fire_mouse(server, view ? MOUSE_FRAME : MOUSE_ROOT, MOUSE_ENTER, mods, 0,
 		view);
 }
@@ -2942,6 +3076,21 @@ static void server_new_kde_decoration(struct wl_listener *listener, void *data) 
 	xdg_view_update_decoration(xv);
 }
 
+/* Whether a new window takes focus: its rule, else FocusNewChild for a
+ * dialog of the focused window, else FocusNew. */
+static bool new_takes_focus(struct xdg_view *xv, const struct rule_props *rp) {
+	if (rp->focus >= 0) {
+		return rp->focus;
+	}
+	struct wlr_xdg_toplevel *parent = xv->xdg_toplevel->parent;
+	struct xdg_view *pv = parent ? xdg_view_from_surface(parent->base) : NULL;
+	struct view *focused = focused_view(xv->view.server);
+	if (pv && focused == &pv->view) {
+		return xv->view.server->settings.focus_new_child;
+	}
+	return xv->view.server->settings.focus_new;
+}
+
 static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	/* Called when the surface is mapped, or ready to display on-screen. */
 	struct xdg_view *xv = wl_container_of(listener, xv, map);
@@ -2952,7 +3101,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 		/* A tagged frame takes new windows as tabs. */
 		view->mapped = true;
 		move_to_frame(view, server->tagged, NULL);
-		focus_view(view);
+		focus_raise(view);
 		return;
 	}
 
@@ -2960,6 +3109,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	rules_match(&server->settings.rules, view->impl->get_app_id(view),
 		view->impl->get_title(view), RULE_ON_NEW,
 		xv->xdg_toplevel->parent != NULL, &rp);
+	bool take_focus = new_takes_focus(xv, &rp);
 	if (rp.group) {
 		free(view->group);
 		view->group = strdup(rp.group);
@@ -2967,8 +3117,8 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 		if (other) {
 			view->mapped = true;
 			move_to_frame(view, other->frame, NULL);
-			if (rp.focus != 0) {
-				focus_view(view);
+			if (take_focus) {
+				focus_raise(view);
 			} else {
 				wl_list_remove(&view->link);
 				wl_list_insert(server->views.prev, &view->link);
@@ -2993,14 +3143,20 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	/* Rules win over what the app asked for. */
 	apply_rules(view, &rp);
 	struct view *focused = focused_view(server);
-	if (rp.focus == 0 && focused) {
-		/* Behind the focused window in the focus order. */
+	if (!take_focus && focused) {
+		/* Behind the focused window in the focus order, and just under
+		 * it on screen when they share a layer. */
 		wl_list_remove(&view->link);
 		wl_list_insert(&focused->link, &view->link);
+		struct wlr_scene_node *n = &view->frame->tree->node,
+			*on = &focused->frame->tree->node;
+		if (n->parent == on->parent) {
+			wlr_scene_node_place_below(n, on);
+		}
 	} else {
 		/* focus_view puts it at the front of the list, after unfocusing
 		 * the window that was there. */
-		focus_view(view);
+		focus_raise(view);
 	}
 	if (rp.iconified == 1) {
 		view_iconify(view);
@@ -3031,6 +3187,11 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 		server->hover_known = false;
 		server->hover_view = NULL;
 	}
+	if (server->enter_pending == view) {
+		server->enter_pending = NULL;
+		wl_event_source_timer_update(server->enter_timer, 0);
+	}
+	bool was_focused = focused_view(server) == view;
 	wl_list_remove(&view->link);
 	wl_list_init(&view->link);
 	view->marked = false;
@@ -3049,11 +3210,8 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	/* Its frame, hidden until it is shown again. */
 	wlr_scene_node_set_enabled(&view->frame->tree->node, false);
 
-	/* Give focus to the window that is now on top, if there is one and
-	 * it isn't iconified. */
-	struct view *next = next_focus(server);
-	if (next) {
-		focus_view(next);
+	if (was_focused) {
+		focus_fallback(server);
 	}
 }
 
@@ -3356,7 +3514,7 @@ static int reconfigure(struct trinitywm_server *server) {
 		if (rp.iconified == 1) {
 			view_iconify(view);
 		} else if (rp.iconified == 0 && view->frame->iconified) {
-			focus_view(view);
+			focus_raise(view);
 		}
 	}
 	return 0;
@@ -3687,6 +3845,7 @@ int main(int argc, char *argv[]) {
 		wl_event_loop_add_signal(loop, SIGINT, handle_exit_signal, &server),
 	};
 	server.chain_timer = wl_event_loop_add_timer(loop, chain_timeout, &server);
+	server.enter_timer = wl_event_loop_add_timer(loop, enter_timeout, &server);
 	server.repeat_timer = wl_event_loop_add_timer(loop, repeat_key, &server);
 	server.chain_popup_timer = wl_event_loop_add_timer(loop,
 		chain_popup_timeout, &server);
@@ -3697,6 +3856,9 @@ int main(int argc, char *argv[]) {
 	}
 	if (server.chain_timer) {
 		wl_event_source_remove(server.chain_timer);
+	}
+	if (server.enter_timer) {
+		wl_event_source_remove(server.enter_timer);
 	}
 	if (server.chain_popup_timer) {
 		wl_event_source_remove(server.chain_popup_timer);

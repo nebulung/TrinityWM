@@ -307,6 +307,33 @@ static void test_mods_str(void) {
 		"Shift+Super") == 0);
 }
 
+static void test_focus(void) {
+	struct settings s;
+	load(&s, "", false);
+	CHECK(s.focus_new && s.focus_new_child);
+	CHECK(s.focus_delay == 0);
+	CHECK(s.raise_after_close == SETTINGS_RAISE_NEVER);
+	settings_finish(&s);
+	load(&s, "General { FocusNew = \"no\" FocusNewChild = \"false\"\n"
+		"FocusDelay = \"250\" RaiseAfterClose = \"ifcovered\" }", false);
+	CHECK(nwarn == 0);
+	CHECK(!s.focus_new && !s.focus_new_child);
+	CHECK(s.focus_delay == 250);
+	CHECK(s.raise_after_close == SETTINGS_RAISE_IF_COVERED);
+	settings_finish(&s);
+	load(&s, "General {\nFocusNew = \"maybe\"\nRaiseAfterClose = \"Often\"\n"
+		"FocusDelay = \"-1\" }", false);
+	CHECK(nwarn == 3);
+	CHECK(s.focus_new && s.focus_delay == 0);
+	CHECK(s.raise_after_close == SETTINGS_RAISE_NEVER);
+	settings_finish(&s);
+	load(&s, "Keys { A-u = \"Unfocus\" A-b = \"FocusToBottom\" }", false);
+	CHECK(nwarn == 0);
+	CHECK(key(&s, SETTINGS_MOD_ALT, XKB_KEY_u) == ACTION_UNFOCUS);
+	CHECK(key(&s, SETTINGS_MOD_ALT, XKB_KEY_b) == ACTION_FOCUSTOBOTTOM);
+	settings_finish(&s);
+}
+
 static void test_file(const char *path) {
 	struct conf conf;
 	struct settings s;
@@ -331,6 +358,7 @@ int main(int argc, char *argv[]) {
 	test_chains();
 	test_mouse();
 	test_mods_str();
+	test_focus();
 	if (argc > 1) {
 		test_file(argv[1]);
 	}

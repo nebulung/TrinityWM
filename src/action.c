@@ -31,6 +31,8 @@ static const struct {
 	{"Focus",       ACTION_FOCUS,       ARG_NONE,    IN_ALL},
 	{"Raise",       ACTION_RAISE,       ARG_NONE,    IN_ALL},
 	{"Lower",       ACTION_LOWER,       ARG_NONE,    IN_ALL},
+	{"Unfocus",     ACTION_UNFOCUS,     ARG_NONE,    IN_ALL},
+	{"FocusToBottom", ACTION_FOCUSTOBOTTOM, ARG_NONE, IN_ALL},
 	/* Keyboard move and resize come in milestone 5. */
 	{"Move",        ACTION_MOVE,        ARG_NONE,    ACTION_IN_MOUSE | ACTION_IN_KEY},
 	{"Resize",      ACTION_RESIZE,      ARG_NONE,    ACTION_IN_MOUSE | ACTION_IN_KEY},
@@ -88,7 +90,7 @@ static const char *const planned[] = {
 	"ShowMenu", "NextWindow", "PreviousWindow", "DirectionalCycleWindows",
 	"DirectionalTargetWindow", "GoToDesktop", "SendToDesktop", "AddDesktop",
 	"RemoveDesktop", "ToggleShowDesktop", "Debug",
-	"Unfocus", "FocusToBottom", "RaiseLower", "Kill", "Decorate",
+	"RaiseLower", "Kill", "Decorate",
 	"Undecorate", "ToggleDecorations", "SendToLayer", "MoveResizeTo", "MoveToCenter", "MoveRelative", "ResizeRelative",
 	"MoveToEdge", "GrowToEdge", "GrowToFill", "ShrinkToEdge",
 	"SessionLogout",
