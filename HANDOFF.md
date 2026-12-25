@@ -11,8 +11,8 @@ nothing has been built. The folder is a git repository (cloned to
 `~/Projects/TrinityWM` on Mint 22.3, X11 session); commit 1 below is done.
 Mint offers `libwlroots-dev` 0.17.1, so wlroots is not built from source.
 Commit 2 (tinywl-shaped compositor, Meson, input log) is done and runs
-nested with foot. Build deps are installed. Next: the Mod-key test below,
-which needs the user at the keyboard. tinywl at tag 0.17.1 is MIT (the wlroots LICENSE; tinywl.c has no header of
+nested with foot. Build deps are installed. The Mod-key test is done (see
+Decided). Next: commit 3. tinywl at tag 0.17.1 is MIT (the wlroots LICENSE; tinywl.c has no header of
 its own), so keep that notice when deriving from it.
 
 | File | What it is | Status |
@@ -41,14 +41,15 @@ its own), so keep that notice when deriving from it.
 - **Bar:** a separate layer-shell program in milestone two, not part of the
   window manager. The commented-out `Bar` section in `theme.conf` is a sketch
   for it, and its pictures don't exist yet.
+- **Nested Mod key:** `Ctrl+Alt`. Tested in Cinnamon: Ctrl+Alt with Q, E and
+  Return reached TrinityWM. Alt+drag was taken by Cinnamon. Super opened
+  Cinnamon's menu. Ctrl+Alt+drag is still untested: check it when Mod+drag is
+  added.
 
 ## Still open: ask, don't assume
 
 - **Licence:** not chosen. Don't add a LICENSE file or name one.
-- **Nested Mod key:** `NestedModifier = "Alt"` is an untested placeholder, and
-  Cinnamon may use Alt+drag itself. Test before relying on it.
-- **Test apps:** `foot` is proposed as the terminal, not yet installed or
-  tested. Don't rely on Mint's usual terminal: it may draw its own titlebar,
+- **Test apps:** `foot` is installed and runs nested. Don't rely on Mint's usual terminal: it may draw its own titlebar,
   or open in Cinnamon instead of inside TrinityWM.
 - **Title shadow:** the preview draws a soft dark shadow behind the title text.
   `theme.conf` has no key for it. Raise it when title text is working.
@@ -73,10 +74,9 @@ its own), so keep that notice when deriving from it.
 4. Show the commit list below, corrected for what you found, and wait for the
    user's go-ahead before writing code.
 
-To check the Mod key, run the first nested build in Cinnamon and log each key
-and mouse press that reaches it. Try Alt, Super and Ctrl+Alt, each with Return,
-Q, Shift+E, left-drag and right-drag. Choose one where everything arrives and
-Cinnamon does nothing, then update the default in `trinitywm.conf`.
+Mod-key test: done, Ctrl+Alt chosen (see Decided). Start nested test runs
+from their own terminal, not VS Code's, and click into the window first.
+Alt+Esc doesn't quit there (Cinnamon uses it), so close the window instead.
 
 ## Proposed commits (not yet approved)
 
