@@ -273,26 +273,72 @@ static void spawn(const char *command) {
 	waitpid(pid, NULL, 0);
 }
 
-static void run_action(struct trinitywm_server *server,
-		const struct key_binding *binding) {
-	switch (binding->action) {
-	case ACTION_TERMINAL:
-		spawn(server->settings.terminal);
-		break;
-	case ACTION_EXEC:
-		spawn(binding->command);
-		break;
-	case ACTION_CLOSE:
-		if (focused_view(server)) {
-			struct view *view = focused_view(server);
-			view->impl->close(view);
+static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
+	uint32_t edges);
+static void reconfigure(struct trinitywm_server *server);
+static struct wlr_box view_box(struct view *view);
+
+/* Start dragging view with the pointer: move it, or resize it from the
+ * corner nearest the pointer. */
+static void drag_view(struct trinitywm_server *server, struct view *view,
+		bool resize) {
+	if (!resize) {
+		start_grab(view, TINYWL_CURSOR_MOVE, 0);
+		return;
+	}
+	struct wlr_box box = view_box(view);
+	double mid_x = box.x + box.width / 2.0;
+	double mid_y = box.y + box.height / 2.0;
+	uint32_t edges =
+		(server->cursor->x < mid_x ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT) |
+		(server->cursor->y < mid_y ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM);
+	start_grab(view, TINYWL_CURSOR_RESIZE, edges);
+}
+
+/* Run a list of actions in order. view is the window they act on, or NULL
+ * if there is none; actions that need one then do nothing. */
+static void run_actions(struct trinitywm_server *server,
+		const struct action_list *list, struct view *view) {
+	for (size_t i = 0; i < list->len; i++) {
+		const struct action *a = &list->v[i];
+		switch (a->type) {
+		case ACTION_EXECUTE:
+			spawn(a->arg);
+			break;
+		case ACTION_TERMINAL:
+			spawn(server->settings.terminal);
+			break;
+		case ACTION_CLOSE:
+			if (view) {
+				view->impl->close(view);
+			}
+			break;
+		case ACTION_FOCUS:
+			focus_view(view);
+			break;
+		case ACTION_RAISE:
+			if (view) {
+				wlr_scene_node_raise_to_top(&view->frame->tree->node);
+			}
+			break;
+		case ACTION_LOWER:
+			if (view) {
+				wlr_scene_node_lower_to_bottom(&view->frame->tree->node);
+			}
+			break;
+		case ACTION_MOVE:
+		case ACTION_RESIZE:
+			if (view && server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH) {
+				drag_view(server, view, a->type == ACTION_RESIZE);
+			}
+			break;
+		case ACTION_RECONFIGURE:
+			reconfigure(server);
+			break;
+		case ACTION_EXIT:
+			wl_display_terminate(server->wl_display);
+			break;
 		}
-		break;
-	case ACTION_QUIT:
-		wl_display_terminate(server->wl_display);
-		break;
-	default:
-		break;
 	}
 }
 
@@ -343,7 +389,7 @@ static void keyboard_handle_key(
 		const struct key_binding *binding =
 			find_key_binding(keyboard, keycode);
 		if (binding) {
-			run_action(server, binding);
+			run_actions(server, &binding->actions, focused_view(server));
 			handled = true;
 		}
 	}
@@ -763,17 +809,7 @@ static bool start_binding_grab(struct trinitywm_server *server,
 		return false;
 	}
 	focus_view(view);
-	if (binding->action == ACTION_MOVE) {
-		start_grab(view, TINYWL_CURSOR_MOVE, 0);
-	} else {
-		/* Resize from the corner nearest the pointer. */
-		struct wlr_box box = view_box(view);
-		double mid_x = box.x + box.width / 2.0;
-		double mid_y = box.y + box.height / 2.0;
-		uint32_t edges = (server->cursor->x < mid_x ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT) |
-			(server->cursor->y < mid_y ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM);
-		start_grab(view, TINYWL_CURSOR_RESIZE, edges);
-	}
+	run_actions(server, &binding->actions, view);
 	server->grab_button = event->button;
 	return true;
 }
@@ -1424,6 +1460,11 @@ static struct theme *load_theme(const char *name) {
 	struct theme *theme = theme_load(name, dirs, log_conf_warning, NULL);
 	wlr_log(WLR_INFO, "Theme: %s", theme->name);
 	return theme;
+}
+
+/* Reload settings and theme. Built in the next step. */
+static void reconfigure(struct trinitywm_server *server) {
+	wlr_log(WLR_INFO, "Reconfigure isn't built yet");
 }
 
 /* Read the system settings, then the user's on top: path, or

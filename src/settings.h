@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <xkbcommon/xkbcommon.h>
+#include "action.h"
 #include "conf.h"
 
 /* The same values as wlroots' WLR_MODIFIER_*; trinitywm.c checks this. */
@@ -22,27 +23,16 @@
 #define SETTINGS_MOD_MASK \
 	(SETTINGS_MOD_SHIFT | SETTINGS_MOD_CTRL | SETTINGS_MOD_ALT | SETTINGS_MOD_SUPER)
 
-enum action {
-	ACTION_NONE,
-	ACTION_TERMINAL,
-	ACTION_CLOSE,
-	ACTION_QUIT,
-	ACTION_EXEC,
-	ACTION_MOVE,
-	ACTION_RESIZE,
-};
-
 struct key_binding {
 	uint32_t mods;
 	xkb_keysym_t sym; /* lower case */
-	enum action action;
-	char *command; /* ACTION_EXEC only */
+	struct action_list actions; /* empty: switched off with "None" */
 };
 
 struct mouse_binding {
 	uint32_t mods;
 	uint32_t button; /* BTN_LEFT and so on */
-	enum action action;
+	struct action_list actions; /* run on the window under the pointer */
 };
 
 struct settings {

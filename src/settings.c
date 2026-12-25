@@ -160,30 +160,10 @@ static void add_key(struct loader *l, const char *combo, const char *value,
 	}
 	sym = xkb_keysym_to_lower(sym);
 
-	enum action action;
-	const char *command = NULL;
-	if (strcasecmp(value, "Terminal") == 0) {
-		action = ACTION_TERMINAL;
-	} else if (strcasecmp(value, "Close") == 0) {
-		action = ACTION_CLOSE;
-	} else if (strcasecmp(value, "Quit") == 0) {
-		action = ACTION_QUIT;
-	} else if (strcasecmp(value, "None") == 0) {
-		action = ACTION_NONE;
-	} else if (strncasecmp(value, "Exec", 4) == 0 &&
-			(value[4] == '\0' || isspace((unsigned char)value[4]))) {
-		command = value + 4;
-		while (isspace((unsigned char)*command)) {
-			command++;
-		}
-		if (!*command) {
-			warnf(l, at, "\"Exec\" needs a command after it");
-			return;
-		}
-		action = ACTION_EXEC;
-	} else {
-		warnf(l, at, "unknown action \"%s\"; use Terminal, Close, Quit, "
-			"Exec command or None", value);
+	struct action_list actions;
+	char err[200];
+	if (!action_list_parse(&actions, value, ACTION_IN_KEY, err, sizeof(err))) {
+		warnf(l, at, "%s: %s; skipped", combo, err);
 		return;
 	}
 
@@ -192,7 +172,7 @@ static void add_key(struct loader *l, const char *combo, const char *value,
 	for (size_t i = 0; i < s->nkeys; i++) {
 		if (s->keys[i].mods == mods && s->keys[i].sym == sym) {
 			b = &s->keys[i];
-			free(b->command);
+			action_list_finish(&b->actions);
 			break;
 		}
 	}
@@ -200,8 +180,7 @@ static void add_key(struct loader *l, const char *combo, const char *value,
 		s->keys = xrealloc(s->keys, (s->nkeys + 1) * sizeof(*s->keys));
 		b = &s->keys[s->nkeys++];
 	}
-	*b = (struct key_binding){ mods, sym, action,
-		command ? xstrdup(command) : NULL };
+	*b = (struct key_binding){ mods, sym, actions };
 }
 
 static void add_button(struct loader *l, const char *combo, const char *value,
@@ -223,15 +202,11 @@ static void add_button(struct loader *l, const char *combo, const char *value,
 		return;
 	}
 
-	enum action action;
-	if (strcasecmp(value, "Move") == 0) {
-		action = ACTION_MOVE;
-	} else if (strcasecmp(value, "Resize") == 0) {
-		action = ACTION_RESIZE;
-	} else if (strcasecmp(value, "None") == 0) {
-		action = ACTION_NONE;
-	} else {
-		warnf(l, at, "unknown action \"%s\"; use Move, Resize or None", value);
+	struct action_list actions;
+	char err[200];
+	if (!action_list_parse(&actions, value, ACTION_IN_MOUSE, err,
+			sizeof(err))) {
+		warnf(l, at, "%s: %s; skipped", combo, err);
 		return;
 	}
 
@@ -240,6 +215,7 @@ static void add_button(struct loader *l, const char *combo, const char *value,
 	for (size_t i = 0; i < s->nbuttons; i++) {
 		if (s->buttons[i].mods == mods && s->buttons[i].button == button) {
 			b = &s->buttons[i];
+			action_list_finish(&b->actions);
 			break;
 		}
 	}
@@ -248,7 +224,7 @@ static void add_button(struct loader *l, const char *combo, const char *value,
 			(s->nbuttons + 1) * sizeof(*s->buttons));
 		b = &s->buttons[s->nbuttons++];
 	}
-	*b = (struct mouse_binding){ mods, button, action };
+	*b = (struct mouse_binding){ mods, button, actions };
 }
 
 /* The last entry for General/key, or NULL. */
@@ -304,11 +280,11 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 		}
 	}
 
-	add_key(&l, "Mod+Return", "Terminal", 0);
-	add_key(&l, "Mod+Q", "Close", 0);
-	add_key(&l, "Mod+Shift+E", "Quit", 0);
-	add_button(&l, "Mod+Left", "Move", 0);
-	add_button(&l, "Mod+Right", "Resize", 0);
+	add_key(&l, "Mod+Return", "Terminal", NULL);
+	add_key(&l, "Mod+Q", "Close", NULL);
+	add_key(&l, "Mod+Shift+E", "Exit", NULL);
+	add_button(&l, "Mod+Left", "Move", NULL);
+	add_button(&l, "Mod+Right", "Resize", NULL);
 
 	for (size_t i = 0; i < conf->len; i++) {
 		const struct conf_entry *c = &conf->entries[i];
@@ -343,7 +319,7 @@ const struct key_binding *settings_find_key(const struct settings *s,
 	sym = xkb_keysym_to_lower(sym);
 	for (size_t i = 0; i < s->nkeys; i++) {
 		if (s->keys[i].mods == mods && s->keys[i].sym == sym) {
-			return s->keys[i].action == ACTION_NONE ? NULL : &s->keys[i];
+			return s->keys[i].actions.len == 0 ? NULL : &s->keys[i];
 		}
 	}
 	return NULL;
@@ -354,7 +330,7 @@ const struct mouse_binding *settings_find_button(const struct settings *s,
 	mods &= SETTINGS_MOD_MASK;
 	for (size_t i = 0; i < s->nbuttons; i++) {
 		if (s->buttons[i].mods == mods && s->buttons[i].button == button) {
-			return s->buttons[i].action == ACTION_NONE ? NULL : &s->buttons[i];
+			return s->buttons[i].actions.len == 0 ? NULL : &s->buttons[i];
 		}
 	}
 	return NULL;
@@ -362,9 +338,12 @@ const struct mouse_binding *settings_find_button(const struct settings *s,
 
 void settings_finish(struct settings *s) {
 	for (size_t i = 0; i < s->nkeys; i++) {
-		free(s->keys[i].command);
+		action_list_finish(&s->keys[i].actions);
 	}
 	free(s->keys);
+	for (size_t i = 0; i < s->nbuttons; i++) {
+		action_list_finish(&s->buttons[i].actions);
+	}
 	free(s->buttons);
 	free(s->theme);
 	free(s->terminal);

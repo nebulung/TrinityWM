@@ -51,14 +51,15 @@ conf_lib = static_library('conf', 'src/conf.c')
 theme_lib = static_library('theme', 'src/theme.c',
   dependencies: [cairo, m], link_with: conf_lib)
 parts_lib = static_library('parts', 'src/parts.c', dependencies: cairo)
+action_lib = static_library('action', 'src/action.c')
 settings_lib = static_library('settings', 'src/settings.c',
-  dependencies: xkbcommon, link_with: conf_lib)
+  dependencies: xkbcommon, link_with: [conf_lib, action_lib])
 
 executable('trinitywm',
   ['src/trinitywm.c', 'src/frame.c', xdg_shell_header],
   dependencies: [wlroots, wayland_server, xkbcommon, cairo, pangocairo, libdrm,
     m],
-  link_with: [conf_lib, settings_lib, theme_lib, parts_lib],
+  link_with: [conf_lib, action_lib, settings_lib, theme_lib, parts_lib],
   install: true,
 )
 
@@ -77,7 +78,10 @@ test('parts', executable('test_parts', 'tests/test_parts.c',
   args: [meson.project_source_root() / 'themes/reliquary'],
 )
 
+test('action', executable('test_action', 'tests/test_action.c',
+  link_with: action_lib))
+
 test('settings', executable('test_settings', 'tests/test_settings.c',
-    dependencies: xkbcommon, link_with: [settings_lib, conf_lib]),
+    dependencies: xkbcommon, link_with: [settings_lib, action_lib, conf_lib]),
   args: [meson.project_source_root() / 'config/trinitywm.conf'],
 )

@@ -32,16 +32,18 @@ static void load(struct settings *s, const char *text, bool nested) {
 	conf_finish(&conf);
 }
 
-static enum action key(const struct settings *s, uint32_t mods,
+#define NONE (-1)
+
+static int key(const struct settings *s, uint32_t mods,
 		xkb_keysym_t sym) {
 	const struct key_binding *b = settings_find_key(s, mods, sym);
-	return b ? b->action : ACTION_NONE;
+	return b ? (int)b->actions.v[0].type : NONE;
 }
 
-static enum action button(const struct settings *s, uint32_t mods,
+static int button(const struct settings *s, uint32_t mods,
 		uint32_t btn) {
 	const struct mouse_binding *b = settings_find_button(s, mods, btn);
-	return b ? b->action : ACTION_NONE;
+	return b ? (int)b->actions.v[0].type : NONE;
 }
 
 #define SUPER SETTINGS_MOD_SUPER
@@ -58,21 +60,21 @@ static void test_defaults(void) {
 	CHECK(key(&s, SUPER, XKB_KEY_Return) == ACTION_TERMINAL);
 	CHECK(key(&s, SUPER, XKB_KEY_q) == ACTION_CLOSE);
 	CHECK(key(&s, SUPER, XKB_KEY_Q) == ACTION_CLOSE);
-	CHECK(key(&s, SUPER | SHIFT, XKB_KEY_E) == ACTION_QUIT);
-	CHECK(key(&s, SUPER | SHIFT, XKB_KEY_e) == ACTION_QUIT);
-	CHECK(key(&s, SUPER, XKB_KEY_e) == ACTION_NONE);
-	CHECK(key(&s, 0, XKB_KEY_q) == ACTION_NONE);
+	CHECK(key(&s, SUPER | SHIFT, XKB_KEY_E) == ACTION_EXIT);
+	CHECK(key(&s, SUPER | SHIFT, XKB_KEY_e) == ACTION_EXIT);
+	CHECK(key(&s, SUPER, XKB_KEY_e) == NONE);
+	CHECK(key(&s, 0, XKB_KEY_q) == NONE);
 	/* Caps Lock (2) and Num Lock (16) don't get in the way. */
 	CHECK(key(&s, SUPER | 2 | 16, XKB_KEY_q) == ACTION_CLOSE);
 	CHECK(button(&s, SUPER, BTN_LEFT) == ACTION_MOVE);
 	CHECK(button(&s, SUPER, BTN_RIGHT) == ACTION_RESIZE);
-	CHECK(button(&s, SUPER, BTN_MIDDLE) == ACTION_NONE);
+	CHECK(button(&s, SUPER, BTN_MIDDLE) == NONE);
 	settings_finish(&s);
 
 	load(&s, "", true);
 	CHECK(s.mod == CA);
 	CHECK(key(&s, CA, XKB_KEY_q) == ACTION_CLOSE);
-	CHECK(key(&s, SUPER, XKB_KEY_q) == ACTION_NONE);
+	CHECK(key(&s, SUPER, XKB_KEY_q) == NONE);
 	CHECK(button(&s, CA, BTN_LEFT) == ACTION_MOVE);
 	settings_finish(&s);
 }
@@ -99,17 +101,17 @@ static void test_user(void) {
 	CHECK(strcmp(s.terminal, "xterm -e top") == 0);
 	CHECK(strcmp(s.theme, "other") == 0);
 	uint32_t alt = SETTINGS_MOD_ALT;
-	CHECK(key(&s, alt, XKB_KEY_q) == ACTION_NONE);
+	CHECK(key(&s, alt, XKB_KEY_q) == NONE);
 	CHECK(key(&s, alt, XKB_KEY_w) == ACTION_CLOSE);
-	CHECK(key(&s, alt | SHIFT, XKB_KEY_e) == ACTION_NONE);
+	CHECK(key(&s, alt | SHIFT, XKB_KEY_e) == NONE);
 	CHECK(key(&s, alt, XKB_KEY_Return) == ACTION_TERMINAL);
-	CHECK(key(&s, CA, XKB_KEY_Delete) == ACTION_QUIT);
+	CHECK(key(&s, CA, XKB_KEY_Delete) == ACTION_EXIT);
 	const struct key_binding *b = settings_find_key(&s, alt, XKB_KEY_b);
-	CHECK(b && b->action == ACTION_EXEC &&
-		strcmp(b->command, "firefox --new-window") == 0);
+	CHECK(b && b->actions.v[0].type == ACTION_EXECUTE &&
+		strcmp(b->actions.v[0].arg, "firefox --new-window") == 0);
 	b = settings_find_key(&s, alt, XKB_KEY_F5);
-	CHECK(b && strcmp(b->command, "b") == 0);
-	CHECK(button(&s, alt, BTN_LEFT) == ACTION_NONE);
+	CHECK(b && strcmp(b->actions.v[0].arg, "b") == 0);
+	CHECK(button(&s, alt, BTN_LEFT) == NONE);
 	CHECK(button(&s, alt, BTN_MIDDLE) == ACTION_MOVE);
 	CHECK(button(&s, alt, BTN_RIGHT) == ACTION_RESIZE);
 	settings_finish(&s);
@@ -133,7 +135,7 @@ static void test_mistakes(void) {
 		"Keys {\n Mod+Q = \"Move\"\n",
 		"Keys {\n Mod+Q = \"Exec\"\n",
 		"Keys {\n Mod+Q = \"Execfoo\"\n",
-		"Mouse {\n Mod+Left = \"Close\"\n",
+		"Mouse {\n Mod+Left = \"Iconify\"\n",
 		"Mouse {\n Mod+Back = \"Move\"\n",
 		"Mouse {\n Mod+Left+Right = \"Move\"\n",
 		"General {\n Modifier = \"Hyper\"\n",
@@ -157,7 +159,7 @@ static void test_mistakes(void) {
 		CHECK(s.mod == SUPER);
 		CHECK(strcmp(s.terminal, "foot") == 0);
 		CHECK(key(&s, SUPER, XKB_KEY_q) == ACTION_CLOSE);
-		CHECK(key(&s, SUPER, XKB_KEY_w) == ACTION_QUIT);
+		CHECK(key(&s, SUPER, XKB_KEY_w) == ACTION_EXIT);
 		CHECK(button(&s, SUPER, BTN_LEFT) == ACTION_MOVE);
 		settings_finish(&s);
 	}
@@ -178,7 +180,7 @@ static void test_file(const char *path) {
 	settings_load(&s, &conf, true, path, on_warn, "print");
 	CHECK(nwarn == 0);
 	CHECK(s.mod == CA);
-	CHECK(key(&s, CA | SHIFT, XKB_KEY_e) == ACTION_QUIT);
+	CHECK(key(&s, CA | SHIFT, XKB_KEY_e) == ACTION_EXIT);
 	settings_finish(&s);
 	settings_load(&s, &conf, false, path, on_warn, "print");
 	CHECK(s.mod == SUPER);
