@@ -203,6 +203,7 @@ struct trinitywm_server {
 	int scroll_acc; /* wheel steps in 120ths, for Up and Down */
 
 	struct wlr_output_layout *output_layout;
+	struct wl_listener layout_change;
 	struct wl_list outputs;
 	struct wl_listener new_output;
 };
@@ -898,6 +899,12 @@ static void apply_rule_geometry(struct view *view,
 		int y = rule_length(&g->y, area.height);
 		box.x = area.x + (g->x.from_end ? area.width - fw - x : x) + b.left;
 		box.y = area.y + (g->y.from_end ? area.height - fh - y : y) + b.top;
+		struct place_box fb = place_keep_visible(
+			(struct place_box){ box.x - b.left, box.y - b.top, fw, fh },
+			(struct place_box){ area.x, area.y, area.width, area.height },
+			true);
+		box.x = fb.x + b.left;
+		box.y = fb.y + b.top;
 	}
 	if (held) {
 		f->restore = box; /* where it goes back to */
@@ -2812,6 +2819,40 @@ static void output_request_state(struct wl_listener *listener, void *data) {
 	wlr_output_commit_state(output->wlr_output, event->state);
 }
 
+/* After a monitor goes away or moves, bring back windows left off every
+ * screen, or with their titlebar off it. */
+static void rescue_views(struct trinitywm_server *server) {
+	struct wlr_output_layout *layout = server->output_layout;
+	if (wl_list_empty(&layout->outputs)) {
+		return;
+	}
+	struct view *view;
+	wl_list_for_each(view, &server->views, link) {
+		struct frame *f = view->frame;
+		if (!view->mapped || f->view != view || f->iconified ||
+				f->maximized || f->fullscreen) {
+			continue;
+		}
+		struct place_box fb = frame_place_box(view);
+		if (wlr_output_layout_output_at(layout, fb.x + fb.width / 2.0,
+					fb.y + fb.height / 2.0) &&
+				wlr_output_layout_output_at(layout, fb.x + fb.width / 2.0,
+					fb.y + 1)) {
+			continue;
+		}
+		struct wlr_box a = output_area(view);
+		struct place_box nb = place_keep_visible(fb,
+			(struct place_box){ a.x, a.y, a.width, a.height }, true);
+		frame_set_position(f, nb.x, nb.y);
+	}
+}
+
+static void layout_change(struct wl_listener *listener, void *data) {
+	struct trinitywm_server *server =
+		wl_container_of(listener, server, layout_change);
+	rescue_views(server);
+}
+
 static void output_destroy(struct wl_listener *listener, void *data) {
 	struct trinitywm_output *output = wl_container_of(listener, output, destroy);
 
@@ -3891,6 +3932,8 @@ int main(int argc, char *argv[]) {
 	/* Creates an output layout, which a wlroots utility for working with an
 	 * arrangement of screens in a physical layout. */
 	server.output_layout = wlr_output_layout_create();
+	server.layout_change.notify = layout_change;
+	wl_signal_add(&server.output_layout->events.change, &server.layout_change);
 
 	/* Configure a listener to be notified when new outputs are available on the
 	 * backend. */

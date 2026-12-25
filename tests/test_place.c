@@ -80,10 +80,25 @@ static void test_others(void) {
 	CHECK(r.x == 100 && r.width == 1000 && r.y == 445);
 }
 
+static void test_keep_visible(void) {
+	struct place_box a = {0, 0, 1000, 800}, r;
+	r = place_keep_visible((struct place_box){-950, 100, 400, 300}, a, true);
+	CHECK(r.x == -360 && r.y == 100); /* 40 px (a tenth) left on screen */
+	r = place_keep_visible((struct place_box){995, 795, 50, 50}, a, true);
+	CHECK(r.x == 992 && r.y == 792); /* small: 8 px */
+	r = place_keep_visible((struct place_box){10, -50, 400, 300}, a, true);
+	CHECK(r.y == 0); /* titlebar not above the top */
+	r = place_keep_visible((struct place_box){10, -50, 400, 300}, a, false);
+	CHECK(r.y == -50);
+	r = place_keep_visible((struct place_box){100, 100, 400, 300}, a, true);
+	CHECK(r.x == 100 && r.y == 100); /* already fine: untouched */
+}
+
 int main(void) {
 	test_parse();
 	test_smart();
 	test_others();
+	test_keep_visible();
 	if (failures) {
 		return 1;
 	}

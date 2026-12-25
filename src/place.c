@@ -169,3 +169,21 @@ struct place_box place_window(const struct place_input *in,
 	r.y = clamp(r.y, a->y, a->y + a->height - r.height);
 	return r;
 }
+
+static int visible_part(int len) {
+	int v = len / 10 > 8 ? len / 10 : 8;
+	return v < len ? v : len;
+}
+
+struct place_box place_keep_visible(struct place_box frame,
+		struct place_box area, bool top) {
+	int vw = visible_part(frame.width), vh = visible_part(frame.height);
+	frame.x = clamp(frame.x, area.x + vw - frame.width,
+		area.x + area.width - vw);
+	frame.y = clamp(frame.y, area.y + vh - frame.height,
+		area.y + area.height - vh);
+	if (top && frame.y < area.y) {
+		frame.y = area.y;
+	}
+	return frame;
+}
