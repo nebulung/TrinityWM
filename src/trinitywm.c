@@ -138,10 +138,12 @@ struct trinitywm_server {
 	/* The button of a Mod+drag grab, which the client never saw pressed;
 	 * 0 for a move or resize the client asked for. */
 	uint32_t grab_button;
-	/* The frame whose Close button the pointer is over, and the one whose
-	 * Close button was pressed and not yet released. */
-	struct frame *close_hover;
-	struct frame *close_pressed;
+	/* The frame button the pointer is over, and the one pressed and not
+	 * yet released. frame is NULL for none. */
+	struct button_ref {
+		struct frame *frame;
+		enum theme_button_kind kind;
+	} button_hover, button_pressed;
 
 	struct settings settings;
 
@@ -326,6 +328,8 @@ static void spawn(const char *command) {
 static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 	uint32_t edges);
 static void reset_cursor_mode(struct trinitywm_server *server);
+static void forget_buttons(struct trinitywm_server *server,
+	struct frame *frame);
 static void idle_reconfigure(void *data);
 static struct wlr_box view_box(struct view *view);
 
@@ -432,6 +436,7 @@ static void view_set_layer(struct view *view, enum frame_layer layer) {
 	view->frame->layer = layer;
 	wlr_scene_node_reparent(&view->frame->tree->node, view->server->layers[
 		view->frame->fullscreen ? FRAME_LAYER_FULLSCREEN : layer]);
+	frame_update_buttons(view->frame);
 }
 
 static void view_maximize(struct view *view, unsigned ways) {
@@ -443,6 +448,7 @@ static void view_maximize(struct view *view, unsigned ways) {
 	f->maximized = ways;
 	view->impl->set_maximized(view, ways & FRAME_MAX_HORIZONTAL,
 		ways & FRAME_MAX_VERTICAL);
+	frame_update_buttons(f);
 	if (!f->fullscreen) {
 		apply_geometry(view);
 	}
@@ -483,6 +489,7 @@ static void view_iconify(struct view *view) {
 		reset_cursor_mode(server);
 	}
 	bool was_focused = view == focused_view(server);
+	forget_buttons(server, f);
 	f->iconified = true;
 	wlr_scene_node_set_enabled(&f->tree->node, false);
 	view->impl->set_activated(view, false);
@@ -644,6 +651,7 @@ static bool run_list(struct trinitywm_server *server,
 			/* Takes effect with workspaces, in milestone 6. */
 			if (view) {
 				view->frame->sticky = !view->frame->sticky;
+				frame_update_buttons(view->frame);
 			}
 			break;
 		case ACTION_TOGGLEALWAYSONTOP:
@@ -1205,36 +1213,64 @@ static void process_cursor_resize(struct trinitywm_server *server, uint32_t time
 	view->impl->set_size(view, new_right - new_left, new_bottom - new_top);
 }
 
-/* The frame whose Close button is under the pointer, or NULL. */
-static struct frame *close_under_cursor(struct trinitywm_server *server) {
+/* The frame button under the pointer; frame is NULL for none. */
+static struct button_ref button_under_cursor(struct trinitywm_server *server) {
 	double sx, sy;
 	struct wlr_surface *surface;
 	struct view *view = view_at(server, server->cursor->x, server->cursor->y,
 		NULL, &surface, &sx, &sy);
-	if (!view || surface || frame_hit_at(view->frame, server->cursor->x,
-			server->cursor->y).part != FRAME_PART_CLOSE) {
-		return NULL;
+	if (!view || surface) {
+		return (struct button_ref){0};
 	}
-	return view->frame;
+	struct frame_hit hit = frame_hit_at(view->frame, server->cursor->x,
+		server->cursor->y);
+	if (hit.part != FRAME_PART_BUTTON) {
+		return (struct button_ref){0};
+	}
+	return (struct button_ref){view->frame, hit.button};
 }
 
-/* Light the Close button under the pointer. While one is held down, it
- * shows pressed only while the pointer is still over it. */
-static void update_close_buttons(struct trinitywm_server *server) {
-	struct frame *under = close_under_cursor(server);
-	if (server->close_pressed) {
-		bool over = under == server->close_pressed;
-		frame_set_close_state(server->close_pressed, over, over);
+static bool same_button(struct button_ref a, struct button_ref b) {
+	return a.frame == b.frame && (!a.frame || a.kind == b.kind);
+}
+
+static void set_button(struct button_ref ref, bool hover, bool pressed) {
+	if (ref.frame) {
+		frame_set_button_state(ref.frame, ref.kind, hover, pressed);
+	}
+}
+
+/* Let go of the pressed button, if any. */
+static void release_button(struct trinitywm_server *server) {
+	set_button(server->button_pressed, false, false);
+	server->button_pressed = (struct button_ref){0};
+	server->button_hover = (struct button_ref){0};
+}
+
+/* Light the button under the pointer. While one is held down, it shows
+ * pressed only while the pointer is still over it. */
+static void update_buttons(struct trinitywm_server *server) {
+	struct button_ref under = button_under_cursor(server);
+	if (server->button_pressed.frame) {
+		bool over = same_button(under, server->button_pressed);
+		set_button(server->button_pressed, over, over);
 		return;
 	}
-	if (under != server->close_hover) {
-		if (server->close_hover) {
-			frame_set_close_state(server->close_hover, false, false);
-		}
-		if (under) {
-			frame_set_close_state(under, true, false);
-		}
-		server->close_hover = under;
+	if (!same_button(under, server->button_hover)) {
+		set_button(server->button_hover, false, false);
+		set_button(under, true, false);
+		server->button_hover = under;
+	}
+}
+
+/* Forget a frame that is going away or being hidden. */
+static void forget_buttons(struct trinitywm_server *server,
+		struct frame *frame) {
+	if (server->button_hover.frame == frame) {
+		server->button_hover = (struct button_ref){0};
+	}
+	if (server->button_pressed.frame == frame) {
+		server->button_pressed = (struct button_ref){0};
 	}
 }
 
@@ -1296,7 +1332,13 @@ static enum mouse_context context_at(struct trinitywm_server *server,
 	struct frame_hit hit = frame_hit_at(view->frame, server->cursor->x,
 		server->cursor->y);
 	switch (hit.part) {
-	case FRAME_PART_CLOSE:    return MOUSE_CLOSE;
+	case FRAME_PART_BUTTON: {
+		static const enum mouse_context contexts[THEME_BUTTON_KINDS] = {
+			MOUSE_CLOSE, MOUSE_MAXIMIZE, MOUSE_ICONIFY, MOUSE_SHADE,
+			MOUSE_ICON, MOUSE_ALLDESKTOPS, MOUSE_ABOVE,
+		};
+		return contexts[hit.button];
+	}
 	case FRAME_PART_TITLEBAR: return MOUSE_TITLEBAR;
 	case FRAME_PART_BORDER:   return MOUSE_BORDER;
 	case FRAME_PART_NONE:     return MOUSE_FRAME;
@@ -1354,9 +1396,9 @@ static void process_cursor_motion(struct trinitywm_server *server, uint32_t time
 		double t = server->settings.drag_threshold;
 		if ((dx != 0 || dy != 0) && dx * dx + dy * dy >= t * t) {
 			server->press.dragged = true;
-			if (server->close_pressed) {
-				frame_set_close_state(server->close_pressed, false, false);
-				server->close_pressed = NULL;
+			if (server->button_pressed.frame) {
+				set_button(server->button_pressed, false, false);
+				server->button_pressed = (struct button_ref){0};
 			}
 			fire_press(server, MOUSE_DRAG);
 			if (server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
@@ -1368,7 +1410,7 @@ static void process_cursor_motion(struct trinitywm_server *server, uint32_t time
 			}
 		}
 	}
-	update_close_buttons(server);
+	update_buttons(server);
 	if (server->press.active && server->press.swallowed) {
 		/* TrinityWM has the button: apps don't see the pointer. */
 		return;
@@ -1469,10 +1511,12 @@ static void start_press(struct trinitywm_server *server,
 	server->press.view = view;
 	server->press.x = server->cursor->x;
 	server->press.y = server->cursor->y;
-	if (context == MOUSE_CLOSE && event->button == BTN_LEFT) {
+	struct button_ref button = button_under_cursor(server);
+	if (button.frame) {
 		/* Shown pressed while the pointer stays over it. */
-		server->close_pressed = view->frame;
-		update_close_buttons(server);
+		set_button(server->button_hover, false, false);
+		server->button_pressed = button;
+		update_buttons(server);
 	}
 	if (!swallowed) {
 		wlr_seat_pointer_notify_button(server->seat, event->time_msec,
@@ -1505,11 +1549,9 @@ static void end_press(struct trinitywm_server *server,
 			last->view = view;
 		}
 	}
-	if (server->close_pressed) {
-		frame_set_close_state(server->close_pressed, false, false);
-		server->close_pressed = NULL;
-		server->close_hover = NULL;
-		update_close_buttons(server);
+	if (server->button_pressed.frame) {
+		release_button(server);
+		update_buttons(server);
 	}
 	if (!server->press.swallowed) {
 		wlr_seat_pointer_notify_button(server->seat, event->time_msec,
@@ -1751,6 +1793,7 @@ static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 			/* Resizing ends maximise, from the size it is now. */
 			f->maximized = 0;
 			view->impl->set_maximized(view, false, false);
+			frame_update_buttons(f);
 		}
 	}
 	server->grabbed_view = view;
@@ -2033,12 +2076,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	}
 
 	view->mapped = false;
-	if (server->close_hover == view->frame) {
-		server->close_hover = NULL;
-	}
-	if (server->close_pressed == view->frame) {
-		server->close_pressed = NULL;
-	}
+	forget_buttons(server, view->frame);
 	if (server->press.view == view) {
 		server->press.view = NULL;
 		server->press.dragged = true; /* no Click on what is gone */

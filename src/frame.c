@@ -73,35 +73,47 @@ static void outer_size(struct frame *frame, int *width, int *height) {
 	*height = (frame->shaded ? 0 : geo.height) + b.top + b.bottom;
 }
 
-/* The Close button's box inside a frame of this width. */
-static struct wlr_box close_box(const struct frame *frame, int width) {
-	const struct theme_button *b = &frame->theme->close;
+/* A button's box inside a frame of this width. */
+static struct wlr_box button_box(const struct frame *frame,
+		enum theme_button_kind kind, int width) {
+	const struct theme_button *b = &frame->theme->buttons[kind];
 	int x = b->from_right ? width - b->x - b->width : b->x;
 	return (struct wlr_box){x, b->y, b->width, b->height};
 }
 
-/* Show the Close picture for the button's state. */
-static void update_close(struct frame *frame) {
-	if (!frame->close) {
-		return;
+/* Whether a button shows its toggled look. */
+static bool button_toggled(const struct frame *frame,
+		enum theme_button_kind kind) {
+	switch (kind) {
+	case THEME_BUTTON_MAXIMIZE: return frame->maximized != 0;
+	case THEME_BUTTON_SHADE:    return frame->shaded;
+	case THEME_BUTTON_STICKY:   return frame->sticky;
+	case THEME_BUTTON_ABOVE:    return frame->layer == FRAME_LAYER_ABOVE;
+	default:                    return false;
 	}
-	enum theme_button_state state = THEME_BUTTON_NORMAL;
-	if (frame->close_pressed) {
-		state = THEME_BUTTON_PRESSED;
-	} else if (frame->close_hover) {
-		state = THEME_BUTTON_HOVER;
-	} else if (!frame->focused) {
-		state = THEME_BUTTON_UNFOCUSED;
+}
+
+/* Show each button's picture for its state. */
+void frame_update_buttons(struct frame *frame) {
+	for (int i = 0; i < THEME_BUTTON_KINDS; i++) {
+		struct frame_button *fb = &frame->buttons[i];
+		if (!fb->node) {
+			continue;
+		}
+		enum theme_button_state state = theme_button_state(frame->focused,
+			fb->hover, fb->pressed, button_toggled(frame, i));
+		wlr_scene_buffer_set_buffer(fb->node, fb->states[state]);
+		wlr_scene_buffer_set_dest_size(fb->node,
+			frame->theme->buttons[i].width, frame->theme->buttons[i].height);
 	}
-	wlr_scene_buffer_set_buffer(frame->close, frame->close_states[state]);
-	wlr_scene_buffer_set_dest_size(frame->close, frame->theme->close.width,
-		frame->theme->close.height);
 }
 
 static void set_drawn_parts_enabled(struct frame *frame, bool enabled) {
 	wlr_scene_node_set_enabled(&frame->image->node, enabled);
-	if (frame->close) {
-		wlr_scene_node_set_enabled(&frame->close->node, enabled);
+	for (int i = 0; i < THEME_BUTTON_KINDS; i++) {
+		if (frame->buttons[i].node) {
+			wlr_scene_node_set_enabled(&frame->buttons[i].node->node, enabled);
+		}
 	}
 }
 
@@ -122,10 +134,13 @@ static void redraw(struct frame *frame) {
 		set_drawn_parts_enabled(frame, false);
 		return;
 	}
-	update_close(frame);
-	if (frame->close) {
-		struct wlr_box box = close_box(frame, width);
-		wlr_scene_node_set_position(&frame->close->node, box.x, box.y);
+	frame_update_buttons(frame);
+	for (int i = 0; i < THEME_BUTTON_KINDS; i++) {
+		if (frame->buttons[i].node) {
+			struct wlr_box box = button_box(frame, i, width);
+			wlr_scene_node_set_position(&frame->buttons[i].node->node,
+				box.x, box.y);
+		}
 	}
 	const char *title = frame->view->impl->get_title(frame->view);
 	if (!title) {
@@ -268,10 +283,14 @@ static struct frame_hit hit_local(const struct frame *frame, double x, double y)
 			x >= frame->drawn_width || y >= frame->drawn_height) {
 		return hit;
 	}
-	if (frame->close) {
-		struct wlr_box box = close_box(frame, frame->drawn_width);
+	for (int i = 0; i < THEME_BUTTON_KINDS; i++) {
+		if (!frame->buttons[i].node) {
+			continue;
+		}
+		struct wlr_box box = button_box(frame, i, frame->drawn_width);
 		if (wlr_box_contains_point(&box, x, y)) {
-			hit.part = FRAME_PART_CLOSE;
+			hit.part = FRAME_PART_BUTTON;
+			hit.button = i;
 			return hit;
 		}
 	}
@@ -305,30 +324,35 @@ static bool image_accepts_input(struct wlr_scene_buffer *buffer,
 	return hit_local(frame, *sx, *sy).part != FRAME_PART_NONE;
 }
 
-/* The Close button's scene node and one buffer per state, sharing the
- * theme's pictures. */
-static void create_close(struct frame *frame) {
-	const struct theme *theme = frame->theme;
-	if (!theme->close.shown) {
-		return;
+/* Each button's scene node and one buffer per state, sharing the theme's
+ * pictures. */
+static void create_buttons(struct frame *frame) {
+	for (int k = 0; k < THEME_BUTTON_KINDS; k++) {
+		const struct theme_button *tb = &frame->theme->buttons[k];
+		struct frame_button *fb = &frame->buttons[k];
+		if (!tb->shown) {
+			continue;
+		}
+		for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+			fb->states[i] = buffer_from_cairo(tb->image[i]);
+		}
+		fb->node = wlr_scene_buffer_create(frame->tree, NULL);
+		wlr_scene_node_set_enabled(&fb->node->node, false);
 	}
-	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
-		frame->close_states[i] = buffer_from_cairo(theme->close.image[i]);
-	}
-	frame->close = wlr_scene_buffer_create(frame->tree, NULL);
-	wlr_scene_node_set_enabled(&frame->close->node, false);
 }
 
-static void destroy_close(struct frame *frame) {
-	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
-		if (frame->close_states[i]) {
-			wlr_buffer_drop(frame->close_states[i]);
-			frame->close_states[i] = NULL;
+static void destroy_buttons(struct frame *frame) {
+	for (int k = 0; k < THEME_BUTTON_KINDS; k++) {
+		struct frame_button *fb = &frame->buttons[k];
+		for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+			if (fb->states[i]) {
+				wlr_buffer_drop(fb->states[i]);
+			}
 		}
-	}
-	if (frame->close) {
-		wlr_scene_node_destroy(&frame->close->node);
-		frame->close = NULL;
+		if (fb->node) {
+			wlr_scene_node_destroy(&fb->node->node);
+		}
+		*fb = (struct frame_button){0};
 	}
 }
 
@@ -345,7 +369,7 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 	frame->image->node.data = frame;
 	frame->image->point_accepts_input = image_accepts_input;
 	wlr_scene_node_set_enabled(&frame->image->node, false);
-	create_close(frame);
+	create_buttons(frame);
 	view->frame = frame;
 	return frame;
 }
@@ -353,9 +377,9 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 void frame_set_theme(struct frame *frame, const struct theme *theme) {
 	/* Keep the window itself where it is, as the border may change. */
 	struct theme_box old = frame_border(frame);
-	destroy_close(frame);
+	destroy_buttons(frame);
 	frame->theme = theme;
-	create_close(frame);
+	create_buttons(frame);
 	struct theme_box b = frame_border(frame);
 	wlr_scene_node_set_position(&frame->tree->node,
 		frame->tree->node.x + old.left - b.left,
@@ -365,7 +389,7 @@ void frame_set_theme(struct frame *frame, const struct theme *theme) {
 }
 
 void frame_destroy(struct frame *frame) {
-	destroy_close(frame);
+	destroy_buttons(frame);
 	if (frame->drawn) {
 		cairo_surface_destroy(frame->drawn);
 	}
@@ -430,10 +454,11 @@ void frame_set_fullscreen(struct frame *frame, bool fullscreen) {
 	frame_update(frame);
 }
 
-void frame_set_close_state(struct frame *frame, bool hover, bool pressed) {
-	frame->close_hover = hover;
-	frame->close_pressed = pressed;
-	update_close(frame);
+void frame_set_button_state(struct frame *frame, enum theme_button_kind kind,
+		bool hover, bool pressed) {
+	frame->buttons[kind].hover = hover;
+	frame->buttons[kind].pressed = pressed;
+	frame_update_buttons(frame);
 }
 
 void frame_get_position(const struct frame *frame, int *x, int *y) {

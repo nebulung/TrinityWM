@@ -46,31 +46,110 @@ static cairo_surface_t *draw_builtin_frame(const struct theme *t, bool focused) 
 	return s;
 }
 
-/* A plain close button: an X, on red when the pointer is over it. */
-static cairo_surface_t *theme_draw_plain_button(int width, int height,
-		enum theme_button_state state) {
+const char *theme_button_name(enum theme_button_kind kind) {
+	static const char *const names[THEME_BUTTON_KINDS] = {
+		"Close", "Maximize", "Minimize", "Shade", "Menu", "Sticky", "Above",
+	};
+	return names[kind];
+}
+
+/* A plain drawn button: a sign for what it does, on a disc when the
+ * pointer is over it, red for Close. */
+static cairo_surface_t *theme_draw_plain_button(enum theme_button_kind kind,
+		int width, int height, enum theme_button_state state) {
 	cairo_t *cr;
 	cairo_surface_t *s = new_canvas(width, height, &cr);
-	double grey = state == THEME_BUTTON_UNFOCUSED ? 0.5 : 0.85;
-	if (state == THEME_BUTTON_HOVER || state == THEME_BUTTON_PRESSED) {
-		double k = state == THEME_BUTTON_PRESSED ? 0.6 : 1.0;
-		cairo_set_source_rgb(cr, 0.75 * k, 0.22 * k, 0.17 * k);
-		cairo_arc(cr, width / 2.0, height / 2.0, fmin(width, height) / 2.0,
-			0, 2 * 3.14159265358979);
+	bool toggled = state >= THEME_BUTTON_TOGGLED;
+	int look = state % THEME_BUTTON_TOGGLED;
+	bool unfocused = look >= THEME_BUTTON_UNFOCUSED;
+	int press = look % THEME_BUTTON_UNFOCUSED; /* 0 normal, 1 hover, 2 pressed */
+	double grey = unfocused ? 0.5 : 0.85;
+	double w = width, h = height, m = fmin(w, h) * 0.3;
+	if (press) {
+		double k = press == THEME_BUTTON_PRESSED ? 0.6 : 1.0;
+		if (kind == THEME_BUTTON_CLOSE) {
+			cairo_set_source_rgb(cr, 0.75 * k, 0.22 * k, 0.17 * k);
+		} else {
+			cairo_set_source_rgb(cr, 0.45 * k, 0.45 * k, 0.48 * k);
+		}
+		cairo_arc(cr, w / 2, h / 2, fmin(w, h) / 2, 0, 2 * 3.14159265358979);
 		cairo_fill(cr);
 		grey = 1;
 	}
 	cairo_set_source_rgb(cr, grey, grey, grey);
 	cairo_set_line_width(cr, 1.6);
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	double m = fmin(width, height) * 0.3;
-	cairo_move_to(cr, m, m);
-	cairo_line_to(cr, width - m, height - m);
-	cairo_move_to(cr, width - m, m);
-	cairo_line_to(cr, m, height - m);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	switch (kind) {
+	case THEME_BUTTON_CLOSE:
+		cairo_move_to(cr, m, m);
+		cairo_line_to(cr, w - m, h - m);
+		cairo_move_to(cr, w - m, m);
+		cairo_line_to(cr, m, h - m);
+		break;
+	case THEME_BUTTON_MAXIMIZE:
+		if (toggled) {
+			/* Restore: two overlapping boxes. */
+			double d = fmin(w, h) * 0.12;
+			cairo_rectangle(cr, m + d, m - d, w - 2 * m - d, h - 2 * m - d);
+			cairo_rectangle(cr, m - d, m + d, w - 2 * m - d, h - 2 * m - d);
+		} else {
+			cairo_rectangle(cr, m, m, w - 2 * m, h - 2 * m);
+		}
+		break;
+	case THEME_BUTTON_MINIMIZE:
+		cairo_move_to(cr, m, h - m);
+		cairo_line_to(cr, w - m, h - m);
+		break;
+	case THEME_BUTTON_SHADE:
+		/* A bar, with a triangle pointing up (or down to unshade). */
+		cairo_move_to(cr, m, m);
+		cairo_line_to(cr, w - m, m);
+		cairo_stroke(cr);
+		cairo_move_to(cr, m, toggled ? h / 2 : h - m);
+		cairo_line_to(cr, w - m, toggled ? h / 2 : h - m);
+		cairo_line_to(cr, w / 2, toggled ? h - m : h / 2);
+		cairo_close_path(cr);
+		break;
+	case THEME_BUTTON_MENU:
+		for (int i = 0; i < 3; i++) {
+			double y = m + i * (h - 2 * m) / 2;
+			cairo_move_to(cr, m, y);
+			cairo_line_to(cr, w - m, y);
+		}
+		break;
+	case THEME_BUTTON_STICKY:
+		cairo_arc(cr, w / 2, h / 2, fmin(w, h) * 0.2, 0, 2 * 3.14159265358979);
+		if (toggled) {
+			cairo_fill_preserve(cr);
+		}
+		break;
+	case THEME_BUTTON_ABOVE:
+		cairo_move_to(cr, m, h / 2 + m / 2);
+		cairo_line_to(cr, w / 2, m);
+		cairo_line_to(cr, w - m, h / 2 + m / 2);
+		if (toggled) {
+			cairo_move_to(cr, m, h - m);
+			cairo_line_to(cr, w - m, h - m);
+		}
+		break;
+	case THEME_BUTTON_KINDS:
+		break;
+	}
 	cairo_stroke(cr);
 	cairo_destroy(cr);
 	return s;
+}
+
+/* Give every state of a button the plain drawn look. */
+static void draw_plain_buttons(struct theme_button *b,
+		enum theme_button_kind kind) {
+	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+		if (!b->image[i]) {
+			b->image[i] = theme_draw_plain_button(kind, b->width, b->height,
+				i);
+		}
+	}
 }
 
 static void set_builtin_layout(struct theme *t) {
@@ -85,17 +164,25 @@ static void set_builtin_layout(struct theme *t) {
 	t->titlebar.height = 22;
 	t->titlebar.fit_title = false;
 	t->title.left = 10;
-	t->title.right = 30;
+	t->title.right = 70;
 	t->title.middle = 15;
 	t->title.align = THEME_ALIGN_LEFT;
 	t->title.focused = (struct theme_colour){0.93, 0.93, 0.93, 1};
 	t->title.unfocused = (struct theme_colour){0.60, 0.60, 0.60, 1};
-	t->close.shown = true;
-	t->close.from_right = true;
-	t->close.x = 7;
-	t->close.y = 7;
-	t->close.width = 16;
-	t->close.height = 16;
+	/* Close, Maximize and Minimize, from the right. */
+	for (int i = 0; i < THEME_BUTTON_KINDS; i++) {
+		t->buttons[i] = (struct theme_button){0};
+	}
+	static const enum theme_button_kind shown[] = {THEME_BUTTON_CLOSE,
+		THEME_BUTTON_MAXIMIZE, THEME_BUTTON_MINIMIZE};
+	for (int i = 0; i < 3; i++) {
+		struct theme_button *b = &t->buttons[shown[i]];
+		b->shown = true;
+		b->from_right = true;
+		b->x = 7 + 20 * i;
+		b->y = 7;
+		b->width = b->height = 16;
+	}
 	t->resize.sides = (struct theme_box){0, 0, 0, 0};
 	t->resize.outside = (struct theme_box){0, 0, 0, 0};
 	t->resize.inside = (struct theme_box){4, 4, 4, 4};
@@ -129,19 +216,26 @@ static void clear_button(struct theme_button *b) {
 	}
 }
 
+static void clear_buttons(struct theme *t) {
+	for (int i = 0; i < THEME_BUTTON_KINDS; i++) {
+		clear_button(&t->buttons[i]);
+	}
+}
+
 /* Use the plain built-in frame, with the built-in layout to match. */
 static void use_builtin_frame(struct theme *t) {
 	clear_picture(&t->frame);
 	clear_picture(&t->titlebar.picture);
-	clear_button(&t->close);
+	clear_buttons(t);
 	set_builtin_layout(t);
 	t->frame.focused = draw_builtin_frame(t, true);
 	t->frame.unfocused = draw_builtin_frame(t, false);
 	t->frame.attention = t->frame.focused;
 	t->frame.slice = t->border;
-	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
-		t->close.image[i] = theme_draw_plain_button(t->close.width,
-			t->close.height, i);
+	for (int i = 0; i < THEME_BUTTON_KINDS; i++) {
+		if (t->buttons[i].shown) {
+			draw_plain_buttons(&t->buttons[i], i);
+		}
 	}
 }
 
@@ -160,7 +254,7 @@ void theme_destroy(struct theme *t) {
 	}
 	clear_picture(&t->frame);
 	clear_picture(&t->titlebar.picture);
-	clear_button(&t->close);
+	clear_buttons(t);
 	if (t->popup.picture) {
 		cairo_surface_destroy(t->popup.picture);
 	}
@@ -353,12 +447,32 @@ static const char *const known_keys[][12] = {
 		"Unfocused", "Slice", "Fill", "Attention"},
 	{"Title", "Left", "Right", "Middle", "Align", "Font", "Focused",
 		"Unfocused", "Attention"},
-	{"Buttons.Close", "Left", "Right", "Top", "Size", "Normal", "Unfocused",
-		"Hover", "Pressed"},
 	{"Resize", "Sides", "Outside", "Inside", "Corner"},
 	{"Popup", "Picture", "Slice", "Fill", "Padding", "Font", "Text",
 		"Background", "BorderColour", "BorderColor", "BorderWidth"},
 };
+
+/* A button's keys. The pictures come first, in enum theme_button_state
+ * order. */
+static const char *const button_keys[] = {
+	"Normal", "Hover", "Pressed",
+	"Unfocused", "UnfocusedHover", "UnfocusedPressed",
+	"Toggled", "ToggledHover", "ToggledPressed",
+	"Left", "Right", "Top", "Size", "Strip", "ToggledStrip",
+};
+
+/* The button a section is for, from the name after "Buttons.", or -1. */
+static int button_kind(const char *name) {
+	if (strcasecmp(name, "Iconify") == 0) {
+		return THEME_BUTTON_MINIMIZE;
+	}
+	for (int i = 0; i < THEME_BUTTON_KINDS; i++) {
+		if (strcasecmp(name, theme_button_name(i)) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
 
 static void warn_unknown(struct loader *ld) {
 	for (size_t i = 0; i < ld->conf->len; i++) {
@@ -368,9 +482,22 @@ static void warn_unknown(struct loader *ld) {
 				strncasecmp(e->section, "Bar.", 4) == 0) {
 			continue;
 		}
-		if (strcasecmp(e->section, "Buttons.Minimize") == 0 ||
-				strcasecmp(e->section, "Buttons.Maximize") == 0) {
-			warnf(ld, e, "%s isn't supported yet; skipped", e->section);
+		if (strncasecmp(e->section, "Buttons.", 8) == 0) {
+			if (button_kind(e->section + 8) < 0) {
+				warnf(ld, e, "unknown button \"%s\"; use Close, Maximize, "
+					"Minimize, Shade, Menu, Sticky or Above; skipped",
+					e->section + 8);
+				continue;
+			}
+			bool known = false;
+			for (size_t k = 0; k < sizeof(button_keys) /
+					sizeof(button_keys[0]); k++) {
+				known = known || strcasecmp(e->key, button_keys[k]) == 0;
+			}
+			if (!known) {
+				warnf(ld, e, "unknown key \"%s\" in %s; skipped", e->key,
+					e->section);
+			}
 			continue;
 		}
 		bool known_section = false, known = false;
@@ -436,6 +563,149 @@ static void get_fill(struct loader *ld, const char *section,
 	}
 	for (int i = 0; i < 4; i++) {
 		out[i] = fill[n == 1 ? 0 : i];
+	}
+}
+
+/* Cut a strip of six equal pictures, side by side, into out[0..5]. */
+static void cut_strip(struct loader *ld, const char *section,
+		const char *key, cairo_surface_t *out[6]) {
+	cairo_surface_t *strip = get_image(ld, section, key);
+	if (!strip) {
+		return;
+	}
+	int w = cairo_image_surface_get_width(strip) / 6;
+	int h = cairo_image_surface_get_height(strip);
+	if (w <= 0) {
+		warnf(ld, find(ld, section, key), "%s %s: a strip needs six "
+			"pictures side by side; skipped", section, key);
+		cairo_surface_destroy(strip);
+		return;
+	}
+	for (int i = 0; i < 6; i++) {
+		cairo_t *cr;
+		out[i] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+		cr = cairo_create(out[i]);
+		cairo_set_source_surface(cr, strip, -i * w, 0);
+		cairo_paint(cr);
+		cairo_destroy(cr);
+	}
+	cairo_surface_destroy(strip);
+}
+
+/* The state a missing picture borrows: unfocused hover and pressed take
+ * the focused ones, plain unfocused takes normal, and each toggled state
+ * takes the untoggled one, except that unfocused toggled ones take the
+ * focused toggled picture first, so a toggled look isn't lost. */
+static int fallback_state(int state, const bool given[]) {
+	if (state >= THEME_BUTTON_TOGGLED) {
+		int look = state - THEME_BUTTON_TOGGLED;
+		if (look >= THEME_BUTTON_UNFOCUSED) {
+			int focused = THEME_BUTTON_TOGGLED + look - THEME_BUTTON_UNFOCUSED;
+			if (given[focused] || given[THEME_BUTTON_TOGGLED]) {
+				return focused;
+			}
+		} else if (look != THEME_BUTTON_NORMAL &&
+				given[THEME_BUTTON_TOGGLED]) {
+			/* Toggled hover without its own picture: plain hover would
+			 * hide the toggle, so stay toggled. */
+			return look == THEME_BUTTON_PRESSED && given[state - 1] ?
+				state - 1 : THEME_BUTTON_TOGGLED;
+		}
+		return look;
+	}
+	if (state == THEME_BUTTON_UNFOCUSED) {
+		return THEME_BUTTON_NORMAL;
+	}
+	if (state > THEME_BUTTON_UNFOCUSED) {
+		return state - THEME_BUTTON_UNFOCUSED;
+	}
+	return THEME_BUTTON_NORMAL;
+}
+
+/* A button, shown only if its block is there: a position and size, and
+ * pictures from strips, separate files, or both (files win). */
+static void load_button(struct loader *ld, enum theme_button_kind kind) {
+	struct theme_button *b = &ld->theme->buttons[kind];
+	clear_button(b);
+	*b = (struct theme_button){0};
+	char section[64];
+	const char *name = NULL;
+	const char *names[] = {theme_button_name(kind),
+		kind == THEME_BUTTON_MINIMIZE ? "Iconify" : NULL};
+	for (int n = 0; n < 2 && !name && names[n]; n++) {
+		snprintf(section, sizeof(section), "Buttons.%s", names[n]);
+		for (size_t i = 0; i < ld->conf->len; i++) {
+			if (strcasecmp(ld->conf->entries[i].section, section) == 0) {
+				name = names[n];
+				break;
+			}
+		}
+	}
+	if (!name) {
+		return;
+	}
+	b->shown = true;
+	b->width = b->height = 16;
+	if (get_ints(ld, section, "Right", &b->x, 1, 0)) {
+		b->from_right = true;
+	}
+	if (find(ld, section, "Left")) {
+		if (b->from_right) {
+			warnf(ld, find(ld, section, "Left"),
+				"%s has both Left and Right; using Left", section);
+		}
+		if (get_ints(ld, section, "Left", &b->x, 1, 0)) {
+			b->from_right = false;
+		}
+	}
+	get_ints(ld, section, "Top", &b->y, 1, 0);
+	int size[2];
+	if (get_ints(ld, section, "Size", size, 2, 1)) {
+		b->width = size[0];
+		b->height = size[1];
+	}
+	cut_strip(ld, section, "Strip", b->image);
+	cut_strip(ld, section, "ToggledStrip", b->image + THEME_BUTTON_TOGGLED);
+	/* Separate files; the toggled ones have no unfocused keys. */
+	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+		if (i >= THEME_BUTTON_TOGGLED + THEME_BUTTON_UNFOCUSED) {
+			continue;
+		}
+		cairo_surface_t *image = get_image(ld, section, button_keys[i]);
+		if (image) {
+			if (b->image[i]) {
+				cairo_surface_destroy(b->image[i]);
+			}
+			b->image[i] = image;
+		}
+	}
+	if (!b->image[THEME_BUTTON_NORMAL]) {
+		const struct conf_entry *e = find(ld, section, "Normal");
+		if (!e) {
+			e = find(ld, section, "Strip");
+		}
+		warnf(ld, e, "no usable %s Normal picture; drawing a plain one",
+			section);
+		for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+			if (b->image[i]) {
+				cairo_surface_destroy(b->image[i]);
+				b->image[i] = NULL;
+			}
+		}
+		draw_plain_buttons(b, kind);
+		return;
+	}
+	/* In order: a state always borrows from a lower one, already
+	 * filled. */
+	bool given[THEME_BUTTON_STATES];
+	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+		given[i] = b->image[i] != NULL;
+	}
+	for (int i = 1; i < THEME_BUTTON_STATES; i++) {
+		if (!b->image[i]) {
+			b->image[i] = cairo_surface_reference(
+				b->image[fallback_state(i, given)]);
+		}
 	}
 }
 
@@ -538,60 +808,8 @@ static void load_frame(struct loader *ld) {
 		}
 	}
 
-	/* The Close button, shown only if its block is there. */
-	struct theme_button *b = &t->close;
-	b->shown = false;
-	bool any = false;
-	for (size_t i = 0; i < ld->conf->len; i++) {
-		any = any || strcasecmp(ld->conf->entries[i].section,
-			"Buttons.Close") == 0;
-	}
-	if (any) {
-		b->shown = true;
-		b->from_right = false;
-		b->x = 0;
-		b->y = 0;
-		b->width = b->height = 16;
-		if (get_ints(ld, "Buttons.Close", "Right", &b->x, 1, 0)) {
-			b->from_right = true;
-		}
-		if (find(ld, "Buttons.Close", "Left")) {
-			if (b->from_right) {
-				warnf(ld, find(ld, "Buttons.Close", "Left"),
-					"Buttons.Close has both Left and Right; using Left");
-			}
-			if (get_ints(ld, "Buttons.Close", "Left", &b->x, 1, 0)) {
-				b->from_right = false;
-			}
-		}
-		get_ints(ld, "Buttons.Close", "Top", &b->y, 1, 0);
-		int size[2];
-		if (get_ints(ld, "Buttons.Close", "Size", size, 2, 1)) {
-			b->width = size[0];
-			b->height = size[1];
-		}
-		static const char *const keys[] = {"Normal", "Unfocused", "Hover",
-			"Pressed"};
-		for (int i = 0; i < THEME_BUTTON_STATES; i++) {
-			b->image[i] = get_image(ld, "Buttons.Close", keys[i]);
-		}
-		if (!b->image[THEME_BUTTON_NORMAL]) {
-			e = find(ld, "Buttons.Close", "Normal");
-			warnf(ld, e, "no usable Buttons.Close Normal "
-				"picture; drawing a plain one");
-			for (int i = 0; i < THEME_BUTTON_STATES; i++) {
-				if (!b->image[i]) {
-					b->image[i] = theme_draw_plain_button(b->width,
-						b->height, i);
-				}
-			}
-		}
-		for (int i = 0; i < THEME_BUTTON_STATES; i++) {
-			if (!b->image[i]) {
-				b->image[i] = cairo_surface_reference(
-					b->image[THEME_BUTTON_NORMAL]);
-			}
-		}
+	for (int i = 0; i < THEME_BUTTON_KINDS; i++) {
+		load_button(ld, i);
 	}
 
 	/* Resize zones: by default just inside the outer edge. */

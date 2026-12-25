@@ -336,7 +336,7 @@ static const char *const context_names[MOUSE_CONTEXTS] = {
 	"Root", "Client", "Frame", "Titlebar", "Border",
 	"Top", "Bottom", "Left", "Right",
 	"TLCorner", "TRCorner", "BLCorner", "BRCorner",
-	"Close", "Maximize", "Iconify", "Shade", "AllDesktops", "Icon",
+	"Close", "Maximize", "Iconify", "Shade", "AllDesktops", "Icon", "Above",
 };
 
 static const char *const event_names[MOUSE_EVENTS] = {
@@ -355,7 +355,7 @@ int settings_mouse_fallback(enum mouse_context context) {
 		return MOUSE_BOTTOM;
 	case MOUSE_CLOSE: case MOUSE_MAXIMIZE: case MOUSE_ICONIFY:
 	case MOUSE_SHADE: case MOUSE_ALLDESKTOPS: case MOUSE_ICON:
-	case MOUSE_BORDER:
+	case MOUSE_ABOVE: case MOUSE_BORDER:
 		return MOUSE_TITLEBAR;
 	case MOUSE_TITLEBAR: case MOUSE_CLIENT:
 	case MOUSE_TOP: case MOUSE_BOTTOM: case MOUSE_LEFT: case MOUSE_RIGHT:
@@ -402,6 +402,17 @@ static void load_mouse(struct loader *l, const struct conf_entry *c) {
 	struct mouse_binding b = { MOUSE_FRAME, MOUSE_PRESS, 0, 0, {0} };
 	if (n == 1 || n == 2) {
 		int ctx = find_name(context_names, MOUSE_CONTEXTS, path[0]);
+		/* The theme's names for the buttons work too. */
+		static const struct { const char *name; int context; } extra[] = {
+			{"Minimize", MOUSE_ICONIFY}, {"Menu", MOUSE_ICON},
+			{"Sticky", MOUSE_ALLDESKTOPS},
+		};
+		for (size_t i = 0; ctx < 0 && i < sizeof(extra) / sizeof(extra[0]);
+				i++) {
+			if (strcasecmp(path[0], extra[i].name) == 0) {
+				ctx = extra[i].context;
+			}
+		}
 		if (ctx < 0) {
 			warnf(l, c, "unknown mouse context \"%s\"; use Titlebar, Client, "
 				"Frame, Root, Top, TLCorner, Close and so on", path[0]);
@@ -488,6 +499,13 @@ static const char defaults[] =
 	"  Left   { Press { Left = \"Focus; Raise\" } Drag { Left = \"Resize\" } }\n"
 	"  Right  { Press { Left = \"Focus; Raise\" } Drag { Left = \"Resize\" } }\n"
 	"  Close  { Click { Left = \"Close\" } }\n"
+	"  Maximize { Click { Left = \"ToggleMaximize\"\n"
+	"    Middle = \"ToggleMaximize vertical\"\n"
+	"    Right = \"ToggleMaximize horizontal\" } }\n"
+	"  Iconify { Click { Left = \"Iconify\" } }\n"
+	"  Shade  { Click { Left = \"ToggleShade\" } }\n"
+	"  AllDesktops { Click { Left = \"ToggleOmnipresent\" } }\n"
+	"  Above  { Click { Left = \"ToggleAlwaysOnTop\" } }\n"
 	"  Frame {\n"
 	"    Press { Mod-Left = \"Focus; Raise\"  Mod-Right = \"Focus; Raise\" }\n"
 	"    Drag  { Mod-Left = \"Move\"  Mod-Right = \"Resize\" }\n"

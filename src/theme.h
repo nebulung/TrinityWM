@@ -31,13 +31,41 @@ enum theme_align {
 	THEME_ALIGN_RIGHT,
 };
 
+/* A button's pictures, in the order of a strip: focused normal, hover,
+ * pressed, then the same unfocused; then all six again for the toggled
+ * look (maximised, shaded, sticky, above). */
 enum theme_button_state {
 	THEME_BUTTON_NORMAL,
-	THEME_BUTTON_UNFOCUSED,
 	THEME_BUTTON_HOVER,
 	THEME_BUTTON_PRESSED,
-	THEME_BUTTON_STATES,
+	THEME_BUTTON_UNFOCUSED,
+	THEME_BUTTON_UNFOCUSED_HOVER,
+	THEME_BUTTON_UNFOCUSED_PRESSED,
+	THEME_BUTTON_TOGGLED,
+	THEME_BUTTON_STATES = 2 * THEME_BUTTON_TOGGLED,
 };
+
+/* The state for a button that is so. */
+static inline enum theme_button_state theme_button_state(bool focused,
+		bool hover, bool pressed, bool toggled) {
+	return (toggled ? THEME_BUTTON_TOGGLED : 0) +
+		(focused ? 0 : THEME_BUTTON_UNFOCUSED) +
+		(pressed ? THEME_BUTTON_PRESSED : hover ? THEME_BUTTON_HOVER : 0);
+}
+
+enum theme_button_kind {
+	THEME_BUTTON_CLOSE,
+	THEME_BUTTON_MAXIMIZE,
+	THEME_BUTTON_MINIMIZE,  /* iconify */
+	THEME_BUTTON_SHADE,
+	THEME_BUTTON_MENU,      /* the window menu */
+	THEME_BUTTON_STICKY,    /* on every workspace */
+	THEME_BUTTON_ABOVE,     /* always on top */
+	THEME_BUTTON_KINDS,
+};
+
+/* The button's section name, such as "Maximize" for Buttons.Maximize. */
+const char *theme_button_name(enum theme_button_kind kind);
 
 /* How a strip between two corners fills its length. */
 enum theme_fill {
@@ -83,7 +111,8 @@ struct theme {
 		struct theme_colour focused, unfocused, attention;
 	} title;
 
-	struct theme_button close;    /* only Close works in milestone one */
+	/* Each shown only if the theme has its block. */
+	struct theme_button buttons[THEME_BUTTON_KINDS];
 
 	struct {
 		struct theme_box sides, outside, inside;

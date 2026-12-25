@@ -39,12 +39,19 @@ enum frame_part {
 	FRAME_PART_TITLEBAR, /* the titlebar */
 	FRAME_PART_BORDER,   /* solid artwork elsewhere */
 	FRAME_PART_RESIZE,   /* a resize zone; see edges */
-	FRAME_PART_CLOSE,    /* the Close button */
+	FRAME_PART_BUTTON,   /* a button; see button */
 };
 
 struct frame_hit {
 	enum frame_part part;
 	uint32_t edges;      /* enum wlr_edges, for FRAME_PART_RESIZE */
+	enum theme_button_kind button; /* for FRAME_PART_BUTTON */
+};
+
+struct frame_button {
+	struct wlr_scene_buffer *node;    /* NULL if the theme has none */
+	struct wlr_buffer *states[THEME_BUTTON_STATES];
+	bool hover, pressed;
 };
 
 struct frame {
@@ -52,9 +59,7 @@ struct frame {
 	const struct theme *theme;
 	struct wlr_scene_tree *tree;      /* node.data points back to the frame */
 	struct wlr_scene_buffer *image;   /* the drawn frame, behind the view */
-	struct wlr_scene_buffer *close;   /* the Close button, or NULL */
-	struct wlr_buffer *close_states[THEME_BUTTON_STATES];
-	bool close_hover, close_pressed;
+	struct frame_button buttons[THEME_BUTTON_KINDS];
 	bool decorated, focused;
 	bool attention;                   /* the window wants attention */
 
@@ -103,13 +108,17 @@ void frame_set_fullscreen(struct frame *frame, bool fullscreen);
  * after the view commits a new size. */
 void frame_update(struct frame *frame);
 
-/* What the frame does at x, y in layout coordinates. The rule: the Close
- * button, resize zones and the titlebar always catch clicks; elsewhere,
- * artwork fainter than the theme's ClickThrough lets them through. */
+/* What the frame does at x, y in layout coordinates. The rule: buttons,
+ * resize zones and the titlebar always catch clicks; elsewhere, artwork
+ * fainter than the theme's ClickThrough lets them through. */
 struct frame_hit frame_hit_at(const struct frame *frame, double x, double y);
 
-/* Show the Close button hovered and/or pressed. */
-void frame_set_close_state(struct frame *frame, bool hover, bool pressed);
+/* Show a button hovered and/or pressed. */
+void frame_set_button_state(struct frame *frame, enum theme_button_kind kind,
+	bool hover, bool pressed);
+
+/* Show the buttons' toggled looks after the window's state changed. */
+void frame_update_buttons(struct frame *frame);
 
 /* The frame's top left corner, in layout coordinates. */
 void frame_get_position(const struct frame *frame, int *x, int *y);

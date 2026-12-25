@@ -85,10 +85,10 @@ static void test_reliquary(void) {
 		t->title.middle == 55 && t->title.align == THEME_ALIGN_LEFT);
 	CHECK(strstr(t->title.font, "P052") != NULL);
 	CHECK(t->title.focused.r > 0.94 && t->title.focused.r < 0.96);
-	CHECK(t->close.shown && !t->close.from_right && t->close.x == 19 &&
-		t->close.y == 43 && t->close.width == 20 && t->close.height == 20);
+	CHECK(t->buttons[THEME_BUTTON_CLOSE].shown && !t->buttons[THEME_BUTTON_CLOSE].from_right && t->buttons[THEME_BUTTON_CLOSE].x == 19 &&
+		t->buttons[THEME_BUTTON_CLOSE].y == 43 && t->buttons[THEME_BUTTON_CLOSE].width == 20 && t->buttons[THEME_BUTTON_CLOSE].height == 20);
 	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
-		CHECK(t->close.image[i] != NULL);
+		CHECK(t->buttons[THEME_BUTTON_CLOSE].image[i] != NULL);
 	}
 	CHECK(t->resize.sides.top == 40 && t->resize.inside.bottom == 9 &&
 		t->resize.corner == 16);
@@ -108,11 +108,11 @@ static void test_missing_pictures(void) {
 		CHECK(warnings == (i == 1 || i == 3 ? 2 : 1));
 		CHECK(t->frame.focused && t->frame.unfocused);
 		for (int s = 0; s < THEME_BUTTON_STATES; s++) {
-			CHECK(!t->close.shown || t->close.image[s]);
+			CHECK(!t->buttons[THEME_BUTTON_CLOSE].shown || t->buttons[THEME_BUTTON_CLOSE].image[s]);
 		}
 		if (i == 1) {
 			/* No focused frame: the plain built-in frame and layout. */
-			CHECK(t->border.top == 26 && t->close.shown);
+			CHECK(t->border.top == 26 && t->buttons[THEME_BUTTON_CLOSE].shown);
 		} else {
 			CHECK(t->border.top == 70);
 		}
@@ -130,8 +130,8 @@ static void test_broken_picture(void) {
 	fclose(f);
 	struct theme *t = load(tmp);
 	CHECK(warnings == 1);
-	CHECK(t->close.image[THEME_BUTTON_HOVER] ==
-		t->close.image[THEME_BUTTON_NORMAL]);
+	CHECK(t->buttons[THEME_BUTTON_CLOSE].image[THEME_BUTTON_HOVER] ==
+		t->buttons[THEME_BUTTON_CLOSE].image[THEME_BUTTON_NORMAL]);
 	theme_destroy(t);
 }
 
@@ -167,8 +167,8 @@ static void test_broken_conf(void) {
 	CHECK(strcmp(t->name, "Broken") == 0);
 	CHECK(t->title.align == THEME_ALIGN_LEFT);
 	CHECK(t->frame.slice.left == 111); /* cut in half: 222 / 2 */
-	CHECK(t->close.shown && t->close.from_right && t->close.x == 5);
-	CHECK(t->close.image[THEME_BUTTON_HOVER] != NULL);
+	CHECK(t->buttons[THEME_BUTTON_CLOSE].shown && t->buttons[THEME_BUTTON_CLOSE].from_right && t->buttons[THEME_BUTTON_CLOSE].x == 5);
+	CHECK(t->buttons[THEME_BUTTON_CLOSE].image[THEME_BUTTON_HOVER] != NULL);
 	CHECK(t->resize.inside.left == THEME_MIN_GRAB);
 	CHECK(t->resize.corner == 2 * THEME_MIN_GRAB);
 	theme_destroy(t);
@@ -267,6 +267,54 @@ static void test_search(void) {
 	theme_destroy(t);
 }
 
+/* More buttons: strips, the Iconify spelling, and each state's
+ * fallback. */
+static void test_buttons(void) {
+	fresh_copy();
+	char path[512];
+	snprintf(path, sizeof(path), "%s/strip.png", tmp);
+	cairo_surface_t *strip = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+		6 * 10, 10);
+	cairo_surface_write_to_png(strip, path);
+	cairo_surface_destroy(strip);
+	write_conf(
+		"Frame { Focused = \"frame-focused.png\" }\n"
+		"Buttons {\n"
+		"  Maximize { Right = \"30\" Strip = \"strip.png\"\n"
+		"             Toggled = \"close-hover.png\" }\n"
+		"  Shade { Normal = \"close-normal.png\" Hover = \"close-hover.png\" }\n"
+		"  Iconify { Normal = \"close-normal.png\" }\n"
+		"  Wibble { Normal = \"close-normal.png\" }\n"
+		"  Above { Normal = \"close-normal.png\" Colour = \"red\" }\n"
+		"}\n");
+	struct theme *t = load(tmp);
+	CHECK(warnings == 2); /* Wibble, Colour */
+	const struct theme_button *m = &t->buttons[THEME_BUTTON_MAXIMIZE];
+	CHECK(m->shown && m->from_right && m->x == 30);
+	CHECK(cairo_image_surface_get_width(m->image[THEME_BUTTON_HOVER]) == 10);
+	CHECK(m->image[THEME_BUTTON_HOVER] != m->image[THEME_BUTTON_NORMAL]);
+	CHECK(m->image[THEME_BUTTON_TOGGLED] != m->image[THEME_BUTTON_NORMAL]);
+	/* Toggled hover and unfocused stay toggled. */
+	CHECK(m->image[THEME_BUTTON_TOGGLED + THEME_BUTTON_HOVER] ==
+		m->image[THEME_BUTTON_TOGGLED]);
+	CHECK(m->image[THEME_BUTTON_TOGGLED + THEME_BUTTON_UNFOCUSED] ==
+		m->image[THEME_BUTTON_TOGGLED]);
+	const struct theme_button *sh = &t->buttons[THEME_BUTTON_SHADE];
+	CHECK(sh->image[THEME_BUTTON_UNFOCUSED] == sh->image[THEME_BUTTON_NORMAL]);
+	CHECK(sh->image[THEME_BUTTON_UNFOCUSED_HOVER] ==
+		sh->image[THEME_BUTTON_HOVER]);
+	CHECK(sh->image[THEME_BUTTON_TOGGLED + THEME_BUTTON_HOVER] ==
+		sh->image[THEME_BUTTON_HOVER]);
+	CHECK(sh->image[THEME_BUTTON_PRESSED] == sh->image[THEME_BUTTON_NORMAL]);
+	CHECK(t->buttons[THEME_BUTTON_MINIMIZE].shown);
+	CHECK(!t->buttons[THEME_BUTTON_MENU].shown);
+	CHECK(t->buttons[THEME_BUTTON_CLOSE].shown == false);
+	CHECK(theme_button_state(false, true, false, true) ==
+		THEME_BUTTON_TOGGLED + THEME_BUTTON_UNFOCUSED_HOVER);
+	theme_destroy(t);
+	unlink(path);
+}
+
 int main(int argc, char *argv[]) {
 	if (argc < 2) {
 		fprintf(stderr, "usage: test_theme RELIQUARY_DIR\n");
@@ -286,6 +334,7 @@ int main(int argc, char *argv[]) {
 	test_fill_attention();
 	test_popup();
 	test_search();
+	test_buttons();
 	for (int i = 0; files[i]; i++) {
 		char path[512];
 		snprintf(path, sizeof(path), "%s/%s", tmp, files[i]);

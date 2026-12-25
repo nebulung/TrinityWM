@@ -25,10 +25,11 @@ allows "or later", keeping their notices and marking changes. See
   corners never stretch, with separate focused and unfocused looks.
 - Title text in the theme's font, shortened with "..." and updated live.
 - Clicks follow the artwork: faint or clear parts of a frame let clicks
-  through to the window below. The titlebar, the Close button and the
+  through to the window below. The titlebar, the buttons and the
   resize zones always catch them.
-- The Close button lights up on hover and shows pressed while held.
-  Releasing outside it cancels.
+- Close, Maximize, Minimize, Shade, Menu, Sticky and Above buttons, each
+  with hover, pressed, unfocused and toggled pictures, or one strip.
+  Releasing outside a button cancels.
 - Shortcuts, Mod+drag, the terminal and the theme are set in
   `~/.config/trinitywm/trinitywm.conf` (see `config/trinitywm.conf`).
 - Themes are folders with a `theme.conf` and PNGs. A missing or broken
