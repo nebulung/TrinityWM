@@ -70,6 +70,9 @@ void frame_update(struct frame *frame);
  * artwork fainter than the theme's ClickThrough lets them through. */
 struct frame_hit frame_hit_at(const struct frame *frame, double x, double y);
 
+/* Show the Close button hovered and/or pressed. */
+void frame_set_close_state(struct frame *frame, bool hover, bool pressed);
+
 /* The frame's top left corner, in layout coordinates. */
 void frame_get_position(const struct frame *frame, int *x, int *y);
 void frame_set_position(struct frame *frame, int x, int y);

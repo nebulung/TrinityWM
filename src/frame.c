@@ -474,6 +474,12 @@ void frame_set_scale(struct frame *frame, double scale) {
 	redraw(frame);
 }
 
+void frame_set_close_state(struct frame *frame, bool hover, bool pressed) {
+	frame->close_hover = hover;
+	frame->close_pressed = pressed;
+	update_close(frame);
+}
+
 void frame_get_position(const struct frame *frame, int *x, int *y) {
 	*x = frame->tree->node.x;
 	*y = frame->tree->node.y;

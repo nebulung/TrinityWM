@@ -125,6 +125,10 @@ struct trinitywm_server {
 	/* The button of a Mod+drag grab, which the client never saw pressed;
 	 * 0 for a move or resize the client asked for. */
 	uint32_t grab_button;
+	/* The frame whose Close button the pointer is over, and the one whose
+	 * Close button was pressed and not yet released. */
+	struct frame *close_hover;
+	struct frame *close_pressed;
 
 	struct settings settings;
 
@@ -619,6 +623,39 @@ static void process_cursor_resize(struct trinitywm_server *server, uint32_t time
 	view->impl->set_size(view, new_right - new_left, new_bottom - new_top);
 }
 
+/* The frame whose Close button is under the pointer, or NULL. */
+static struct frame *close_under_cursor(struct trinitywm_server *server) {
+	double sx, sy;
+	struct wlr_surface *surface;
+	struct view *view = view_at(server, server->cursor->x, server->cursor->y,
+		NULL, &surface, &sx, &sy);
+	if (!view || surface || frame_hit_at(view->frame, server->cursor->x,
+			server->cursor->y).part != FRAME_PART_CLOSE) {
+		return NULL;
+	}
+	return view->frame;
+}
+
+/* Light the Close button under the pointer. While one is held down, it
+ * shows pressed only while the pointer is still over it. */
+static void update_close_buttons(struct trinitywm_server *server) {
+	struct frame *under = close_under_cursor(server);
+	if (server->close_pressed) {
+		bool over = under == server->close_pressed;
+		frame_set_close_state(server->close_pressed, over, over);
+		return;
+	}
+	if (under != server->close_hover) {
+		if (server->close_hover) {
+			frame_set_close_state(server->close_hover, false, false);
+		}
+		if (under) {
+			frame_set_close_state(under, true, false);
+		}
+		server->close_hover = under;
+	}
+}
+
 static void process_cursor_motion(struct trinitywm_server *server, uint32_t time) {
 	/* If the mode is non-passthrough, delegate to those functions. */
 	if (server->cursor_mode == TINYWL_CURSOR_MOVE) {
@@ -626,6 +663,11 @@ static void process_cursor_motion(struct trinitywm_server *server, uint32_t time
 		return;
 	} else if (server->cursor_mode == TINYWL_CURSOR_RESIZE) {
 		process_cursor_resize(server, time);
+		return;
+	}
+	update_close_buttons(server);
+	if (server->close_pressed) {
+		/* Holding a Close button: apps don't see the pointer. */
 		return;
 	}
 
@@ -750,7 +792,11 @@ static bool press_frame(struct trinitywm_server *server,
 	if (event->button != BTN_LEFT) {
 		return true;
 	}
-	if (hit.part == FRAME_PART_MOVE) {
+	if (hit.part == FRAME_PART_CLOSE) {
+		/* The window closes only if the button is released over it. */
+		server->close_pressed = view->frame;
+		update_close_buttons(server);
+	} else if (hit.part == FRAME_PART_MOVE) {
 		start_grab(view, TINYWL_CURSOR_MOVE, 0);
 		server->grab_button = event->button;
 	} else if (hit.part == FRAME_PART_RESIZE) {
@@ -770,6 +816,23 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 	struct wlr_surface *surface = NULL;
 	struct view *view = view_at(server, server->cursor->x, server->cursor->y,
 		NULL, &surface, &sx, &sy);
+
+	/* While a Close button is held, releasing the left button over it
+	 * closes the window; anywhere else cancels. No app sees these clicks. */
+	if (server->close_pressed) {
+		if (event->state == WLR_BUTTON_RELEASED && event->button == BTN_LEFT) {
+			struct frame *frame = server->close_pressed;
+			bool over = close_under_cursor(server) == frame;
+			server->close_pressed = NULL;
+			frame_set_close_state(frame, false, false);
+			server->close_hover = NULL;
+			update_close_buttons(server);
+			if (over) {
+				frame->view->impl->close(frame->view);
+			}
+		}
+		return;
+	}
 
 	/* During a grab TrinityWM started, no button reaches the client;
 	 * releasing the grab's button ends it. */
@@ -1171,6 +1234,12 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	}
 
 	view->mapped = false;
+	if (server->close_hover == view->frame) {
+		server->close_hover = NULL;
+	}
+	if (server->close_pressed == view->frame) {
+		server->close_pressed = NULL;
+	}
 	wl_list_remove(&view->link);
 	wl_list_init(&view->link);
 
