@@ -116,7 +116,6 @@ struct trinitywm_server {
 	struct wl_listener new_kde_decoration;
 
 	struct theme *theme;
-	int next_x, next_y; /* where the next new window opens */
 
 	struct wlr_cursor *cursor;
 	struct wlr_xcursor_manager *cursor_mgr;
@@ -668,6 +667,114 @@ static struct view *group_member(struct view *view, const char *group) {
 		}
 	}
 	return NULL;
+}
+
+/* ---- Placement ------------------------------------------------------------ */
+
+static struct place_box frame_place_box(struct view *view) {
+	struct wlr_box box = view_box(view);
+	struct theme_box b = frame_border(view->frame);
+	return (struct place_box){ box.x - b.left, box.y - b.top,
+		box.width + b.left + b.right,
+		view->frame->shaded ? b.top : box.height + b.top + b.bottom };
+}
+
+static struct wlr_box output_box(struct trinitywm_server *server,
+		struct wlr_output *output) {
+	struct wlr_box area = {0};
+	if (output) {
+		wlr_output_layout_get_box(server->output_layout, output, &area);
+	}
+	return area;
+}
+
+/* Open a new window where the Placement list says (the rule's, else the
+ * one in General): on its parent's screen, else the one PlaceOn picks. */
+static void place_new_view(struct view *view, const struct rule_props *rp) {
+	struct trinitywm_server *server = view->server;
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	struct view *parent = NULL, *v;
+	wl_list_for_each(v, &server->views, link) {
+		struct xdg_view *pv = wl_container_of(v, pv, view);
+		if (v->mapped && xv->xdg_toplevel->parent == pv->xdg_toplevel) {
+			parent = v;
+			break;
+		}
+	}
+
+	struct wlr_box area;
+	struct view *focused = focused_view(server);
+	if (parent) {
+		area = output_area(parent);
+	} else if (server->settings.place_on == SETTINGS_PLACE_ON_ACTIVE &&
+			focused && focused != view) {
+		area = output_area(focused);
+	} else if (server->settings.place_on == SETTINGS_PLACE_ON_PRIMARY &&
+			!wl_list_empty(&server->outputs)) {
+		struct trinitywm_output *o =
+			wl_container_of(server->outputs.prev, o, link);
+		area = output_box(server, o->wlr_output);
+	} else {
+		area = output_box(server, wlr_output_layout_output_at(
+			server->output_layout, server->cursor->x, server->cursor->y));
+	}
+	if (area.width <= 0 || area.height <= 0) {
+		return;
+	}
+
+	struct theme_box b = frame_border(view->frame);
+	struct wlr_box geo;
+	view->impl->get_geometry(view, &geo);
+	int width = geo.width, height = geo.height;
+	if (rp->has_geometry && rp->geometry.has_size) {
+		/* The size the rule will give it, as apply_rule_geometry works
+		 * it out. */
+		width = rule_length(&rp->geometry.width, area.width) -
+			(rp->geometry.width.percent ? b.left + b.right : 0);
+		height = rule_length(&rp->geometry.height, area.height) -
+			(rp->geometry.height.percent ? b.top + b.bottom : 0);
+	}
+
+	size_t n = 0, cap = 0;
+	struct place_box *others = NULL;
+	wl_list_for_each(v, &server->views, link) {
+		if (v == view || !v->mapped || v->frame->view != v ||
+				v->frame->iconified) {
+			continue;
+		}
+		if (n == cap) {
+			cap = cap ? cap * 2 : 16;
+			struct place_box *grown = realloc(others, cap * sizeof(*others));
+			if (!grown) {
+				break;
+			}
+			others = grown;
+		}
+		others[n++] = frame_place_box(v);
+	}
+
+	struct place_input in = {
+		.area = { area.x, area.y, area.width, area.height },
+		.width = width + b.left + b.right,
+		.height = height + b.top + b.bottom,
+		.others = others, .nothers = n,
+		.has_parent = parent != NULL,
+		.cursor_x = (int)server->cursor->x,
+		.cursor_y = (int)server->cursor->y,
+	};
+	if (parent) {
+		in.parent = frame_place_box(parent);
+	}
+	const struct place_list *list = rp->placement.len ?
+		&rp->placement : &server->settings.placement;
+	struct place_box r = place_window(&in, list);
+	free(others);
+	frame_set_position(view->frame, r.x, r.y);
+	if (r.width < in.width || r.height < in.height) {
+		/* Too big for the screen: shrunk to fit. */
+		view->impl->set_size(view, r.width - b.left - b.right,
+			r.height - b.top - b.bottom);
+	}
 }
 
 /* Apply what the rules set. Returns false if the window was made a tab of
@@ -2507,21 +2614,12 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 		}
 	}
 
-	/* Open each new window a little below and right of the last one. */
-	struct theme_box b = frame_border(view->frame);
-	frame_set_position(view->frame, server->next_x - b.left,
-		server->next_y - b.top);
-	server->next_x += 32;
-	server->next_y += 32;
-	if (server->next_y > 360) {
-		server->next_x = server->next_y = 80;
-	}
-
 	view->mapped = true;
 	view->frame->iconified = false;
 	wlr_scene_node_set_enabled(&view->frame->tree->node, true);
 	frame_set_scale(view->frame, frame_scale(server));
 	frame_update(view->frame);
+	place_new_view(view, &rp);
 	/* States the app asked for before it was shown. */
 	if (xv->xdg_toplevel->requested.fullscreen) {
 		view_set_fullscreen(view, true);
@@ -3114,7 +3212,6 @@ int main(int argc, char *argv[]) {
 	 * https://drewdevault.com/2018/07/29/Wayland-shells.html.
 	 */
 	wl_list_init(&server.views);
-	server.next_x = server.next_y = 80;
 	server.xdg_shell = wlr_xdg_shell_create(server.wl_display, 3);
 	server.new_xdg_surface.notify = server_new_xdg_surface;
 	wl_signal_add(&server.xdg_shell->events.new_surface,

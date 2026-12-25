@@ -231,7 +231,7 @@ static unsigned parse_apply_on(struct loader *l, const char *v) {
  * warning says so. */
 static const char *const planned[] = {
 	"Workspace", "Sticky", "Opacity", "Skip", "AllowedActions",
-	"DisallowedActions", "CfgDeny", "Placement", "Title", "Decoration",
+	"DisallowedActions", "CfgDeny", "Title", "Decoration",
 	"Monitor",
 };
 
@@ -290,6 +290,13 @@ static void load_prop(struct loader *l, struct rule *r) {
 		} else {
 			warnf(l, "Geometry = \"%s\": write it like 800x600+10+20, "
 				"50%%x100%%, or -0+0", v);
+		}
+	} else if (strcasecmp(k, "Placement") == 0) {
+		char bad[64];
+		if (!place_parse(v, &p->placement, bad, sizeof(bad))) {
+			warnf(l, "Placement: \"%s\" isn't a method; use Smart, "
+				"Centered, CenteredOnParent, UnderMouse or MouseNotUnder "
+				"(at most %d)", bad, PLACE_MAX);
 		}
 	} else if (strcasecmp(k, "Group") == 0) {
 		free(r->group);
@@ -402,6 +409,9 @@ void rules_match(const struct rules *r, const char *app_id, const char *title,
 			out->geometry.has_position;
 		if (p->group) {
 			out->group = p->group;
+		}
+		if (p->placement.len) {
+			out->placement = p->placement;
 		}
 	}
 }

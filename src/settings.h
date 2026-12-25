@@ -14,6 +14,7 @@
 #include <xkbcommon/xkbcommon.h>
 #include "action.h"
 #include "conf.h"
+#include "place.h"
 #include "rules.h"
 
 /* The same values as wlroots' WLR_MODIFIER_*; trinitywm.c checks this. */
@@ -71,6 +72,13 @@ struct mouse_binding {
 	struct action_list actions;
 };
 
+/* Which screen a new window without a parent opens on. */
+enum settings_place_on {
+	SETTINGS_PLACE_ON_MOUSE,   /* the one with the pointer */
+	SETTINGS_PLACE_ON_ACTIVE,  /* the focused window's */
+	SETTINGS_PLACE_ON_PRIMARY, /* the first one */
+};
+
 struct settings {
 	struct rules rules;
 	char *theme;
@@ -86,6 +94,8 @@ struct settings {
 	size_t nbuttons;
 	int double_click_time;    /* ms */
 	int drag_threshold;       /* pixels */
+	struct place_list placement; /* where new windows open */
+	enum settings_place_on place_on;
 };
 
 /* Fill s from conf, which may be empty. nested picks NestedModifier over

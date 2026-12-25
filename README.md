@@ -36,6 +36,8 @@ allows "or later", keeping their notices and marking changes. See
 - Per-app rules matched on app_id and title, with regexes: size and place,
   maximise, shade, iconify, layer, decorations, focus, and groups that
   open as tabs. Every matching rule applies, later ones on top.
+- New windows open where a placement list says, such as
+  "CenteredOnParent Smart": Smart finds the spot that covers the least.
 - Shortcuts, Mod+drag, the terminal and the theme are set in
   `~/.config/trinitywm/trinitywm.conf` (see `config/trinitywm.conf`).
 - Themes are folders with a `theme.conf` and PNGs. A missing or broken

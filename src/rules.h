@@ -24,6 +24,7 @@
 
 #include <stdbool.h>
 #include "conf.h"
+#include "place.h"
 
 /* When a rule applies (ApplyOn). */
 enum {
@@ -58,6 +59,7 @@ struct rule_props {
 	bool has_geometry;
 	struct rule_geometry geometry;
 	const char *group;  /* windows in one group share a frame as tabs */
+	struct place_list placement; /* len 0: the usual list */
 };
 
 struct rule;

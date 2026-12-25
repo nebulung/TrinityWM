@@ -112,9 +112,10 @@ static void test_mistakes(void) {
 		"    Geometry = \"10x\"\n"                        /* 7 */
 		"    Workspace = \"2\"\n"                         /* 8 */
 		"    Bogus = \"1\"\n"                             /* 9 */
-		"    ApplyOn = \"New Sometimes\" }\n"            /* 10 */
+		"    ApplyOn = \"New Sometimes\"\n"              /* 10 */
+		"    Placement = \"Smart Nowhere\" }\n"          /* 11 */
 		"}\n");
-	CHECK(warnings == 10);
+	CHECK(warnings == 11);
 	CHECK(r.len == 1);
 	struct rule_props p = match(&r, "b", "", RULE_ON_NEW, false);
 	CHECK(p.shaded == -1 && !p.has_geometry);

@@ -568,6 +568,7 @@ static bool section_is(const char *section, const char *name) {
 static const char *const general_keys[] = {
 	"Theme", "Terminal", "Modifier", "NestedModifier", "ChainQuitKey",
 	"ChainTimeout", "ChainPopupDelay", "DoubleClickTime", "DragThreshold",
+	"Placement", "PlaceOn",
 };
 
 static void load_entries(struct loader *l, const struct conf *conf) {
@@ -609,6 +610,8 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 		.chain_popup_delay = 1000,
 		.double_click_time = 500,
 		.drag_threshold = 3,
+		.placement = { { PLACE_CENTERED_ON_PARENT, PLACE_SMART }, 2 },
+		.place_on = SETTINGS_PLACE_ON_MOUSE,
 	};
 	struct loader l = { s, name, warn, data };
 
@@ -623,6 +626,26 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 	load_number(&l, conf, "DoubleClickTime", 5000, false,
 		&s->double_click_time);
 	load_number(&l, conf, "DragThreshold", 100, false, &s->drag_threshold);
+	const struct conf_entry *pe = general(conf, "Placement");
+	char bad[64];
+	if (pe && !place_parse(pe->value, &s->placement, bad, sizeof(bad))) {
+		warnf(&l, pe, "Placement: \"%s\" isn't a method; use Smart, "
+			"Centered, CenteredOnParent, UnderMouse or MouseNotUnder "
+			"(at most %d)", bad, PLACE_MAX);
+	}
+	pe = general(conf, "PlaceOn");
+	if (pe) {
+		if (strcasecmp(pe->value, "Mouse") == 0) {
+			s->place_on = SETTINGS_PLACE_ON_MOUSE;
+		} else if (strcasecmp(pe->value, "Active") == 0) {
+			s->place_on = SETTINGS_PLACE_ON_ACTIVE;
+		} else if (strcasecmp(pe->value, "Primary") == 0) {
+			s->place_on = SETTINGS_PLACE_ON_PRIMARY;
+		} else {
+			warnf(&l, pe, "PlaceOn = \"%s\": use Mouse, Active or "
+				"Primary", pe->value);
+		}
+	}
 
 	/* Mod must be known before any shortcut is read. */
 	const char *mod_key = nested ? "NestedModifier" : "Modifier";
