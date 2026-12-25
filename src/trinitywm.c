@@ -64,6 +64,7 @@
 #include <wlr/xcursor.h>
 #include <xkbcommon/xkbcommon.h>
 #include "conf.h"
+#include "ctl.h"
 #include "frame.h"
 #include "settings.h"
 #include "theme.h"
@@ -86,6 +87,8 @@ struct trinitywm_server {
 	struct wl_display *wl_display;
 	const char *config_path; /* -c, or NULL for the usual place */
 	bool reconfigure_pending;
+	unsigned int last_view_id;
+	struct ctl *ctl;
 	struct wlr_backend *backend;
 	struct wlr_renderer *renderer;
 	struct wlr_allocator *allocator;
@@ -1114,6 +1117,11 @@ static void xdg_view_get_size_limits(struct view *view, int *min_width,
 	*max_height = cur->max_height;
 }
 
+static const char *xdg_view_get_app_id(struct view *view) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	return xv->xdg_toplevel->app_id;
+}
+
 static const char *xdg_view_get_title(struct view *view) {
 	struct xdg_view *xv = wl_container_of(view, xv, view);
 	return xv->xdg_toplevel->title;
@@ -1139,6 +1147,7 @@ static const struct view_impl xdg_view_impl = {
 	.get_geometry = xdg_view_get_geometry,
 	.get_size_limits = xdg_view_get_size_limits,
 	.get_title = xdg_view_get_title,
+	.get_app_id = xdg_view_get_app_id,
 	.set_size = xdg_view_set_size,
 	.set_activated = xdg_view_set_activated,
 	.close = xdg_view_close,
@@ -1410,6 +1419,7 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	struct view *view = &xv->view;
 	view->impl = &xdg_view_impl;
 	view->server = server;
+	view->id = ++server->last_view_id;
 	wl_list_init(&view->link);
 	struct frame *frame = frame_create(&server->scene->tree, view, server->theme);
 	xv->xdg_toplevel = xdg_surface->toplevel;
@@ -1521,7 +1531,7 @@ static void load_settings(struct settings *settings, const char *path,
 
 /* Read the settings and theme again. If either file has a mistake, nothing
  * changes: the old settings and theme stay, and the log says why. */
-static void reconfigure(struct trinitywm_server *server) {
+static int reconfigure(struct trinitywm_server *server) {
 	wlr_log(WLR_INFO, "Reconfigure");
 	int problems = 0;
 	struct settings settings;
@@ -1532,7 +1542,7 @@ static void reconfigure(struct trinitywm_server *server) {
 			"the old settings and theme", problems, problems == 1 ? "" : "s");
 		settings_finish(&settings);
 		theme_destroy(theme);
-		return;
+		return problems;
 	}
 	settings_finish(&server->settings);
 	server->settings = settings;
@@ -1543,12 +1553,76 @@ static void reconfigure(struct trinitywm_server *server) {
 		frame_set_theme(view->frame, theme);
 	}
 	theme_destroy(old);
+	return 0;
 }
 
 static void idle_reconfigure(void *data) {
 	struct trinitywm_server *server = data;
 	server->reconfigure_pending = false;
 	reconfigure(server);
+}
+
+/* Strip control characters, so a title can't break the reply's lines. */
+static const char *one_line(const char *text, char *buf, size_t size) {
+	size_t n = 0;
+	for (; text && *text && n + 1 < size; text++) {
+		buf[n++] = (unsigned char)*text < 0x20 ? ' ' : *text;
+	}
+	buf[n] = '\0';
+	return buf;
+}
+
+/* A request from trinitywm-ctl. */
+static void handle_ctl(void *data, const char *request,
+		struct ctl_reply *reply) {
+	struct trinitywm_server *server = data;
+	while (*request == ' ') {
+		request++;
+	}
+	const char *arg = strchr(request, ' ');
+	size_t verb_len = arg ? (size_t)(arg - request) : strlen(request);
+	arg = arg ? arg + 1 : "";
+	if (verb_len == 6 && strncmp(request, "action", 6) == 0) {
+		struct action_list list;
+		char err[200];
+		if (!action_list_parse(&list, arg, ACTION_IN_CTL, err, sizeof(err))) {
+			ctl_printf(reply, "error: %s\n", err);
+		} else {
+			run_actions(server, &list, focused_view(server));
+			ctl_printf(reply, "ok\n");
+		}
+		action_list_finish(&list);
+	} else if (verb_len == 6 && strncmp(request, "reload", 6) == 0) {
+		int problems = reconfigure(server);
+		if (problems) {
+			ctl_printf(reply, "error: %d mistake%s in the settings or theme; "
+				"nothing changed (see TrinityWM's log)\n", problems,
+				problems == 1 ? "" : "s");
+		}
+	} else if (verb_len == 7 && strncmp(request, "windows", 7) == 0) {
+		ctl_printf(reply, "ok\n");
+		struct view *focused = focused_view(server);
+		struct view *view;
+		wl_list_for_each(view, &server->views, link) {
+			char app_id[256], title[512];
+			ctl_printf(reply, "%u\t%s\t%s\t%s\n", view->id,
+				view == focused ? "focused" : "-",
+				one_line(view->impl->get_app_id(view), app_id, sizeof(app_id)),
+				one_line(view->impl->get_title(view), title, sizeof(title)));
+		}
+	} else if (verb_len == 4 && strncmp(request, "help", 4) == 0) {
+		ctl_printf(reply, "ok\naction LIST\nwindows\nreload\nhelp\n");
+	} else {
+		ctl_printf(reply, "error: unknown request \"%.*s\"; try help\n",
+			(int)verb_len, request);
+	}
+}
+
+/* SIGTERM and SIGINT: leave cleanly, as the Exit action does. */
+static int handle_exit_signal(int signal, void *data) {
+	struct trinitywm_server *server = data;
+	wl_display_terminate(server->wl_display);
+	return 0;
 }
 
 static int handle_sighup(int signal, void *data) {
@@ -1748,6 +1822,11 @@ int main(int argc, char *argv[]) {
 	/* Set the WAYLAND_DISPLAY environment variable to our socket and run the
 	 * startup command if requested. */
 	setenv("WAYLAND_DISPLAY", socket, true);
+	server.ctl = ctl_create(wl_display_get_event_loop(server.wl_display),
+		socket, handle_ctl, &server);
+	if (server.ctl) {
+		setenv("TRINITYWM_SOCK", ctl_path(server.ctl), true);
+	}
 	if (startup_cmd) {
 		spawn(startup_cmd);
 	}
@@ -1757,11 +1836,19 @@ int main(int argc, char *argv[]) {
 	 * frame events at the refresh rate, and so on. */
 	wlr_log(WLR_INFO, "Running Wayland compositor on WAYLAND_DISPLAY=%s",
 			socket);
-	struct wl_event_source *sighup = wl_event_loop_add_signal(
-		wl_display_get_event_loop(server.wl_display), SIGHUP, handle_sighup,
-		&server);
+	struct wl_event_loop *loop = wl_display_get_event_loop(server.wl_display);
+	struct wl_event_source *signals[] = {
+		wl_event_loop_add_signal(loop, SIGHUP, handle_sighup, &server),
+		wl_event_loop_add_signal(loop, SIGTERM, handle_exit_signal, &server),
+		wl_event_loop_add_signal(loop, SIGINT, handle_exit_signal, &server),
+	};
 	wl_display_run(server.wl_display);
-	wl_event_source_remove(sighup);
+	for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+		if (signals[i]) {
+			wl_event_source_remove(signals[i]);
+		}
+	}
+	ctl_destroy(server.ctl);
 
 	/* Once wl_display_run returns, we destroy all clients then shut down the
 	 * server. */

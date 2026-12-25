@@ -34,6 +34,16 @@ allows "or later", keeping their notices and marking changes. See
 - Themes are folders with a `theme.conf` and PNGs. A missing or broken
   file logs a warning and falls back; it never crashes TrinityWM.
 
+Milestone two, in progress:
+- Config files gain `//` and `/* */` comments, `$variables`, `INCLUDE`,
+  and `Define`/`@name` templates. The system `trinitywm.conf` is read
+  first, so your own file holds only your changes.
+- Bindings run action lists, such as `"Raise; Execute foot"`.
+- Reload with the Reconfigure action, `kill -HUP`, or
+  `trinitywm-ctl reload`. A file with a mistake changes nothing.
+- `trinitywm-ctl` runs actions, lists windows and reloads:
+  `trinitywm-ctl action "Close"`, `trinitywm-ctl windows`.
+
 ## Dependencies
 
 Linux Mint 22 / Ubuntu 24.04, with wlroots 0.17.1 from the distribution:
@@ -78,7 +88,11 @@ with its Close button. Closing the nested window also quits.
 Options: `-c FILE` reads another settings file, `-s COMMAND` runs a
 command at startup. Set `TRINITYWM_DEBUG=1` for wlroots' debug log.
 
-`ninja -C build install` installs the program and the Reliquary theme
+`build/trinitywm-ctl help` lists what it can do. From outside the nested
+window it finds TrinityWM by itself when only one is running.
+
+`ninja -C build install` installs the program, `trinitywm-ctl`, the
+system settings file and the Reliquary theme
 under the Meson prefix (`/usr/local` by default).
 
 ## Themes
