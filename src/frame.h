@@ -70,6 +70,7 @@ struct frame {
 	bool tagged;                      /* new windows join this frame */
 	bool attention;                   /* the window wants attention */
 	bool dialog;                      /* the shown tab is a dialog */
+	unsigned rule_variants;           /* the shown tab's rule Variant */
 
 	/* The window's state. The frame draws shaded and fullscreen; the rest
 	 * is kept here for the window manager and for toggled buttons. */

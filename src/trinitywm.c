@@ -37,6 +37,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <linux/input-event-codes.h>
 #include <time.h>
 #include <unistd.h>
@@ -256,13 +257,31 @@ struct trinitywm_keyboard {
  * the tab is asked to take them, now that it is seen. */
 /* Tell the frame whether its shown tab is a dialog, for the theme's
  * Dialog variant. */
+/* Take the frame's variant from its shown tab: Dialog if it is one, and
+ * any its rules turn on. */
+_Static_assert((int)RULE_VARIANTS == (int)THEME_VARIANTS &&
+	(int)RULE_VARIANT_BORDERLESS == (int)THEME_VARIANT_BORDERLESS &&
+	(int)RULE_VARIANT_DIALOG == (int)THEME_VARIANT_DIALOG,
+	"rule variants must follow enum theme_variant");
 static void frame_set_dialog(struct view *view) {
 	struct xdg_view *xv = wl_container_of(view, xv, view);
 	struct frame *f = view->frame;
-	if (f->view == view && f->dialog != (xv->xdg_toplevel->parent != NULL)) {
-		f->dialog = !f->dialog;
+	bool dialog = xv->xdg_toplevel->parent != NULL;
+	if (f->view == view &&
+			(f->dialog != dialog || f->rule_variants != view->rule_variants)) {
+		f->dialog = dialog;
+		f->rule_variants = view->rule_variants;
 		frame_update_variant(f);
 	}
+}
+
+/* Rewrite the shown title by the Title rules, after the app changes it. */
+static void update_shown_title(struct view *view) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	free(view->shown_title);
+	view->shown_title = rules_title(&view->server->settings.rules,
+		view->impl->get_app_id(view), view->impl->get_title(view),
+		xv->xdg_toplevel->parent != NULL);
 }
 
 static void show_tab(struct view *view) {
@@ -983,6 +1002,22 @@ static struct wlr_box output_box(struct trinitywm_server *server,
 	return area;
 }
 
+/* The output a rule's Monitor names: a number from 1, in the order the
+ * outputs came, or an output's name such as HDMI-A-1. */
+static struct wlr_output *find_monitor(struct trinitywm_server *server,
+		const char *spec) {
+	char *end;
+	long n = strtol(spec, &end, 10);
+	bool number = end != spec && *end == '\0';
+	struct trinitywm_output *o;
+	wl_list_for_each_reverse(o, &server->outputs, link) {
+		if (number ? --n == 0 : strcasecmp(o->wlr_output->name, spec) == 0) {
+			return o->wlr_output;
+		}
+	}
+	return NULL;
+}
+
 /* Open a new window where the Placement list says (the rule's, else the
  * one in General): on its parent's screen, else the one PlaceOn picks. */
 static void place_new_view(struct view *view, const struct rule_props *rp) {
@@ -999,7 +1034,11 @@ static void place_new_view(struct view *view, const struct rule_props *rp) {
 
 	struct wlr_box area;
 	struct view *focused = focused_view(server);
-	if (parent) {
+	struct wlr_output *monitor = rp->monitor ?
+		find_monitor(server, rp->monitor) : NULL;
+	if (monitor) {
+		area = output_box(server, monitor);
+	} else if (parent) {
 		area = output_area(parent);
 	} else if (server->settings.place_on == SETTINGS_PLACE_ON_ACTIVE &&
 			focused && focused != view) {
@@ -1057,6 +1096,28 @@ static void place_new_view(struct view *view, const struct rule_props *rp) {
 	}
 }
 
+/* Move a window to the monitor a rule names, at the same place relative
+ * to it, unless it is there already. */
+static void move_to_monitor(struct view *view, const char *spec) {
+	struct trinitywm_server *server = view->server;
+	struct wlr_output *output = find_monitor(server, spec);
+	if (!output) {
+		return; /* not plugged in: stay put */
+	}
+	struct wlr_box from = output_area(view), to = output_box(server, output);
+	if (wlr_box_equal(&from, &to) || to.width <= 0) {
+		return;
+	}
+	struct place_box o = frame_place_box(view);
+	struct place_box r = place_keep_visible((struct place_box){
+		o.x - from.x + to.x, o.y - from.y + to.y, o.width, o.height},
+		(struct place_box){to.x, to.y, to.width, to.height}, true);
+	frame_set_position(view->frame, r.x, r.y);
+	if (view->frame->maximized || view->frame->fullscreen) {
+		apply_geometry(view);
+	}
+}
+
 /* Apply what the rules set. Returns false if the window was made a tab of
  * another frame by its Group, which then decides its state. */
 static bool apply_rules(struct view *view, const struct rule_props *p) {
@@ -1068,6 +1129,16 @@ static bool apply_rules(struct view *view, const struct rule_props *p) {
 			move_to_frame(view, other->frame, NULL);
 			return false;
 		}
+	}
+	if (p->variants >= 0) {
+		view->rule_variants = (unsigned)p->variants;
+		frame_set_dialog(view);
+	}
+	if (p->deny >= 0) {
+		view->rule_deny = (unsigned)p->deny;
+	}
+	if (p->allowed >= 0) {
+		view->rule_allowed = (unsigned)p->allowed;
 	}
 	if (p->decor >= 0 && p->decor != view->rule_decor) {
 		view->rule_decor = p->decor;
@@ -1084,6 +1155,9 @@ static bool apply_rules(struct view *view, const struct rule_props *p) {
 			[RULE_LAYER_ABOVE] = FRAME_LAYER_ABOVE,
 		};
 		view_set_layer(view, layers[p->layer]);
+	}
+	if (p->monitor) {
+		move_to_monitor(view, p->monitor);
 	}
 	if (p->has_geometry) {
 		apply_rule_geometry(view, &p->geometry);
@@ -1276,11 +1350,44 @@ static void run_actions(struct trinitywm_server *server,
 	run_list(server, list, view, context);
 }
 
+/* The kind of action a rule's AllowedActions can forbid, or 0. */
+static unsigned rule_action_kind(enum action_type type) {
+	switch (type) {
+	case ACTION_MOVE:
+		return RULE_ACT_MOVE;
+	case ACTION_RESIZE:
+		return RULE_ACT_RESIZE;
+	case ACTION_ICONIFY:
+		return RULE_ACT_ICONIFY;
+	case ACTION_SHADE: case ACTION_UNSHADE: case ACTION_TOGGLESHADE:
+	case ACTION_SHADELOWER: case ACTION_UNSHADERAISE:
+		return RULE_ACT_SHADE;
+	case ACTION_MAXIMIZE: case ACTION_UNMAXIMIZE: case ACTION_TOGGLEMAXIMIZE:
+		return RULE_ACT_MAXIMIZE;
+	case ACTION_TOGGLEFULLSCREEN:
+		return RULE_ACT_FULLSCREEN;
+	case ACTION_CLOSE:
+		return RULE_ACT_CLOSE;
+	case ACTION_TOGGLEALWAYSONTOP: case ACTION_TOGGLEALWAYSONBOTTOM:
+	case ACTION_SENDTOTOPLAYER: case ACTION_SENDTONORMALLAYER:
+	case ACTION_SENDTOBOTTOMLAYER: case ACTION_SENDTOLAYER:
+		return RULE_ACT_LAYER;
+	case ACTION_TOGGLEOMNIPRESENT:
+		return RULE_ACT_OMNIPRESENT;
+	default:
+		return 0;
+	}
+}
+
 /* run_actions; returns true if a Stop ended the list. */
 static bool run_list(struct trinitywm_server *server,
 		const struct action_list *list, struct view *view, int context) {
 	for (size_t i = 0; i < list->len; i++) {
 		const struct action *a = &list->v[i];
+		unsigned kind = rule_action_kind(a->type);
+		if (view && kind && !(view->rule_allowed & kind)) {
+			continue; /* its rules forbid this */
+		}
 		switch (a->type) {
 		case ACTION_EXECUTE:
 			spawn(a->arg);
@@ -3299,7 +3406,8 @@ static void server_request_activate(struct wl_listener *listener,
 	if (view == focused_view(server)) {
 		return;
 	}
-	if (activation_allowed(view, event->token)) {
+	if (!(view->rule_deny & RULE_DENY_ACTIVATE) &&
+			activation_allowed(view, event->token)) {
 		focus_raise(view);
 	} else {
 		frame_set_attention(view->frame, true);
@@ -3350,6 +3458,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 		return;
 	}
 
+	update_shown_title(view);
 	struct rule_props rp;
 	rules_match(&server->settings.rules, view->impl->get_app_id(view),
 		view->impl->get_title(view), RULE_ON_NEW,
@@ -3503,6 +3612,7 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
 		destroy_frame(xv->view.server, f);
 	}
 	free(xv->view.group);
+	free(xv->view.shown_title);
 	free(xv);
 }
 
@@ -3514,6 +3624,9 @@ static void xdg_toplevel_request_move(
 	 * provided serial against a list of button press serials sent to this
 	 * client, to prevent the client from requesting this whenever they want. */
 	struct xdg_view *xv = wl_container_of(listener, xv, request_move);
+	if (xv->view.rule_deny & RULE_DENY_MOVE) {
+		return;
+	}
 	begin_interactive(&xv->view, TINYWL_CURSOR_MOVE, 0);
 }
 
@@ -3526,6 +3639,9 @@ static void xdg_toplevel_request_resize(
 	 * client, to prevent the client from requesting this whenever they want. */
 	struct wlr_xdg_toplevel_resize_event *event = data;
 	struct xdg_view *xv = wl_container_of(listener, xv, request_resize);
+	if (xv->view.rule_deny & RULE_DENY_RESIZE) {
+		return;
+	}
 	begin_interactive(&xv->view, TINYWL_CURSOR_RESIZE, event->edges);
 }
 
@@ -3537,7 +3653,7 @@ static void xdg_toplevel_request_maximize(
 	 * to conform to xdg-shell protocol we still must send a configure.
 	 * wlr_xdg_surface_schedule_configure() is used to send an empty reply. */
 	struct xdg_view *xv = wl_container_of(listener, xv, request_maximize);
-	if (xv->view.mapped) {
+	if (xv->view.mapped && !(xv->view.rule_deny & RULE_DENY_MAXIMIZE)) {
 		view_maximize(&xv->view, xv->xdg_toplevel->requested.maximized ?
 			FRAME_MAX_HORIZONTAL | FRAME_MAX_VERTICAL : 0);
 	}
@@ -3552,7 +3668,7 @@ static void xdg_toplevel_request_fullscreen(
 		struct wl_listener *listener, void *data) {
 	/* Just as with request_maximize, we must send a configure here. */
 	struct xdg_view *xv = wl_container_of(listener, xv, request_fullscreen);
-	if (xv->view.mapped) {
+	if (xv->view.mapped && !(xv->view.rule_deny & RULE_DENY_FULLSCREEN)) {
 		view_set_fullscreen(&xv->view,
 			xv->xdg_toplevel->requested.fullscreen);
 	}
@@ -3564,12 +3680,15 @@ static void xdg_toplevel_request_fullscreen(
 static void xdg_toplevel_request_minimize(
 		struct wl_listener *listener, void *data) {
 	struct xdg_view *xv = wl_container_of(listener, xv, request_minimize);
-	view_iconify(&xv->view);
+	if (!(xv->view.rule_deny & RULE_DENY_ICONIFY)) {
+		view_iconify(&xv->view);
+	}
 }
 
 static void xdg_toplevel_set_title(struct wl_listener *listener, void *data) {
 	/* The app changed its title: redraw the frame with the new one. */
 	struct xdg_view *xv = wl_container_of(listener, xv, set_title);
+	update_shown_title(&xv->view);
 	frame_update(xv->view.frame);
 }
 
@@ -3603,6 +3722,7 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	struct view *view = &xv->view;
 	view->impl = &xdg_view_impl;
 	view->rule_decor = -1;
+	view->rule_allowed = RULE_ACT_ALL;
 	view->server = server;
 	view->id = ++server->last_view_id;
 	wl_list_init(&view->link);
@@ -3752,6 +3872,8 @@ static int reconfigure(struct trinitywm_server *server) {
 		if (!view->mapped) {
 			continue;
 		}
+		update_shown_title(view);
+		frame_update(view->frame);
 		struct rule_props rp;
 		rules_match(&server->settings.rules, view->impl->get_app_id(view),
 			view->impl->get_title(view), RULE_ON_RELOAD,

@@ -14,6 +14,9 @@
  * matched whole, or /regex/ with flags i (any case) and ! (must not match).
  * "*" matches every window.
  *
+ * Title rewrites the shown title, and is looked up by rules_title each time
+ * the title changes, whatever ApplyOn says.
+ *
  * Every matching rule applies, in file order. A later rule overrides only
  * the properties it sets, and "default" means leave alone.
  *
@@ -34,6 +37,38 @@ enum {
 };
 
 enum rule_layer { RULE_LAYER_BELOW, RULE_LAYER_NORMAL, RULE_LAYER_ABOVE };
+
+/* Theme variants a rule can turn on (Variant), as bits. The same order as
+ * enum theme_variant, which trinitywm.c checks. */
+enum {
+	RULE_VARIANT_URGENT, RULE_VARIANT_SHADED, RULE_VARIANT_MAXIMIZED,
+	RULE_VARIANT_BORDERLESS, RULE_VARIANT_DIALOG, RULE_VARIANTS,
+};
+
+/* Requests from the app that a rule can refuse (CfgDeny), as bits. */
+enum {
+	RULE_DENY_MAXIMIZE = 1 << 0,
+	RULE_DENY_FULLSCREEN = 1 << 1,
+	RULE_DENY_ICONIFY = 1 << 2,
+	RULE_DENY_ACTIVATE = 1 << 3,  /* asking for focus */
+	RULE_DENY_MOVE = 1 << 4,      /* starting a move from its own titlebar */
+	RULE_DENY_RESIZE = 1 << 5,
+};
+
+/* Kinds of action a rule can allow or forbid on a window (AllowedActions,
+ * DisallowedActions), as bits. */
+enum {
+	RULE_ACT_MOVE = 1 << 0,
+	RULE_ACT_RESIZE = 1 << 1,
+	RULE_ACT_ICONIFY = 1 << 2,
+	RULE_ACT_SHADE = 1 << 3,
+	RULE_ACT_MAXIMIZE = 1 << 4,
+	RULE_ACT_FULLSCREEN = 1 << 5,
+	RULE_ACT_CLOSE = 1 << 6,
+	RULE_ACT_LAYER = 1 << 7,
+	RULE_ACT_OMNIPRESENT = 1 << 8,
+	RULE_ACT_ALL = (1 << 9) - 1,
+};
 
 /* One number of a Geometry. */
 struct rule_length {
@@ -59,6 +94,10 @@ struct rule_props {
 	bool has_geometry;
 	struct rule_geometry geometry;
 	const char *group;  /* windows in one group share a frame as tabs */
+	int variants;       /* RULE_VARIANT_* bits, from 1 << kind */
+	int deny;           /* RULE_DENY_* bits */
+	int allowed;        /* RULE_ACT_* bits */
+	const char *monitor; /* a number from 1, or an output's name */
 	struct place_list placement; /* len 0: the usual list */
 };
 
@@ -79,6 +118,12 @@ void rules_load(struct rules *r, const struct conf *conf,
  * rules_finish. */
 void rules_match(const struct rules *r, const char *app_id, const char *title,
 	unsigned when, bool transient, struct rule_props *out);
+
+/* The title to show for a window: the last matching rule's Title applied
+ * to title. Title rules ignore ApplyOn, and run whenever the title changes.
+ * NULL if no rule changes it; else free the result. */
+char *rules_title(const struct rules *r, const char *app_id,
+	const char *title, bool transient);
 
 void rules_finish(struct rules *r);
 

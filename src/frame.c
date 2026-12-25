@@ -204,7 +204,7 @@ static void redraw(struct frame *frame) {
 				box.x, box.y);
 		}
 	}
-	const char *title = frame->view->impl->get_title(frame->view);
+	const char *title = view_title(frame->view);
 	if (!title) {
 		title = "";
 	}
@@ -215,7 +215,7 @@ static void redraw(struct frame *frame) {
 	FILE *f = open_memstream(&key, &key_len);
 	struct view *v;
 	wl_list_for_each(v, &frame->views, tab_link) {
-		const char *t = v->impl->get_title(v);
+		const char *t = view_title(v);
 		fprintf(f, "%s%s\x1f", v == frame->view ? "\x01" : "", t ? t : "");
 	}
 	fclose(f);
@@ -295,7 +295,7 @@ static void redraw(struct frame *frame) {
 					theme->titlebar.height - 6);
 				cairo_fill(cr);
 			}
-			const char *t = v->impl->get_title(v);
+			const char *t = view_title(v);
 			draw_title(cr, theme, t ? t : "",
 				i == 0 ? text_left : x0 + 6,
 				i == ntabs - 1 ? text_right : x1 - 6,
@@ -566,7 +566,8 @@ static unsigned variant_kinds(const struct frame *frame) {
 	return (frame->attention ? 1u << THEME_VARIANT_URGENT : 0) |
 		(frame->shaded ? 1u << THEME_VARIANT_SHADED : 0) |
 		(frame->maximized ? 1u << THEME_VARIANT_MAXIMIZED : 0) |
-		(frame->dialog ? 1u << THEME_VARIANT_DIALOG : 0);
+		(frame->dialog ? 1u << THEME_VARIANT_DIALOG : 0) |
+		frame->rule_variants;
 }
 
 void frame_update_variant(struct frame *frame) {

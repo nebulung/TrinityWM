@@ -3,6 +3,7 @@
 #include "../src/rules.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures;
@@ -133,12 +134,64 @@ static void test_geometry(void) {
 	rules_finish(&r);
 }
 
+static void test_new_props(void) {
+	struct rules r;
+	load(&r, "Rules {\n"
+		"  \"*\" { Variant = \"Borderless Dialog\" CfgDeny = \"Activate\" }\n"
+		"  \"app_id=a\" { DisallowedActions = \"Close Move\" Monitor = \"2\" }\n"
+		"  \"app_id=b\" { AllowedActions = \"Move\" Variant = \"none\" }\n"
+		"  \"app_id=c\" { Variant = \"Wobbly\" CfgDeny = \"Kill\" }\n"
+		"}\n");
+	CHECK(warnings == 2);
+	struct rule_props p = match(&r, "a", "", RULE_ON_NEW, false);
+	CHECK(p.variants == (1 << RULE_VARIANT_BORDERLESS | 1 << RULE_VARIANT_DIALOG));
+	CHECK(p.deny == RULE_DENY_ACTIVATE);
+	CHECK(p.allowed == (RULE_ACT_ALL & ~(RULE_ACT_CLOSE | RULE_ACT_MOVE)));
+	CHECK(p.monitor && strcmp(p.monitor, "2") == 0);
+	p = match(&r, "b", "", RULE_ON_NEW, false);
+	CHECK(p.variants == 0 && p.allowed == RULE_ACT_MOVE && !p.monitor);
+	p = match(&r, "c", "", RULE_ON_NEW, false);
+	CHECK(p.variants != -1 && p.deny == RULE_DENY_ACTIVATE); /* kept */
+	rules_finish(&r);
+}
+
+static void check_title(const struct rules *r, const char *app_id,
+		const char *title, const char *want) {
+	char *got = rules_title(r, app_id, title, false);
+	if (want ? !got || strcmp(got, want) != 0 : got != NULL) {
+		fprintf(stderr, "FAIL title \"%s\": got \"%s\", want \"%s\"\n",
+			title, got ? got : "(null)", want ? want : "(null)");
+		failures++;
+	}
+	free(got);
+}
+
+static void test_title(void) {
+	struct rules r;
+	load(&r, "Rules {\n"
+		"  \"app_id=firefox\" { Title = \"/ - Mozilla Firefox$/\" }\n"
+		"  \"app_id=swap\" { Title = \"/^(.*) - (.*)$/ \\\\2: \\\\1\" }\n"
+		"  \"app_id=all\" { Title = \"/o/gi 0\" }\n"
+		"  \"app_id=bad\" { Title = \"no slashes\" }\n"
+		"}\n");
+	CHECK(warnings == 1);
+	check_title(&r, "firefox", "News - Mozilla Firefox", "News");
+	check_title(&r, "firefox", "Plain", "Plain");
+	check_title(&r, "swap", "file.c - Editor", "Editor: file.c");
+	check_title(&r, "all", "fOo bOo", "f00 b00");
+	check_title(&r, "other", "x", NULL);
+	check_title(&r, "bad", "x", NULL);
+	rules_finish(&r);
+}
+
 int main(void) {
 	test_match();
 	test_merge();
 	test_apply_on();
 	test_mistakes();
 	test_geometry();
+	test_new_props();
+	test_title();
 	if (failures) {
 		fprintf(stderr, "%d failure%s\n", failures, failures == 1 ? "" : "s");
 		return 1;

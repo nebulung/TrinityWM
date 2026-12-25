@@ -26,6 +26,11 @@ struct rule {
 	unsigned apply_on;
 	struct rule_props props;
 	char *group;
+	char *monitor;
+	bool has_title;     /* Title: replace what title_re matches */
+	bool title_global;  /* every match, not just the first */
+	regex_t title_re;
+	char *title_repl;
 };
 
 struct loader {
@@ -50,7 +55,8 @@ static void warnf(struct loader *l, const char *fmt, ...) {
 static void props_init(struct rule_props *p) {
 	*p = (struct rule_props){
 		.maximized = -1, .fullscreen = -1, .iconified = -1, .shaded = -1,
-		.decor = -1, .focus = -1, .layer = -1,
+		.decor = -1, .focus = -1, .layer = -1, .variants = -1,
+		.deny = -1, .allowed = -1,
 	};
 }
 
@@ -227,12 +233,135 @@ static unsigned parse_apply_on(struct loader *l, const char *v) {
 	return on;
 }
 
+struct word { const char *name; int bit; };
+
+/* A list of words from table, as bits; -1, with a warning, on a word it
+ * doesn't know. "none" is no bits. */
+static int parse_words(struct loader *l, const char *v,
+		const struct word *table, size_t n) {
+	int bits = 0;
+	char word[32];
+	while (*v) {
+		v += strspn(v, " ,\t");
+		size_t len = strcspn(v, " ,\t");
+		if (len == 0) {
+			break;
+		}
+		snprintf(word, sizeof(word), "%.*s", (int)len, v);
+		v += len;
+		if (strcasecmp(word, "none") == 0) {
+			continue;
+		}
+		size_t i = 0;
+		while (i < n && strcasecmp(word, table[i].name) != 0) {
+			i++;
+		}
+		if (i == n) {
+			char all[256] = "";
+			for (i = 0; i < n; i++) {
+				snprintf(all + strlen(all), sizeof(all) - strlen(all),
+					"%s%s", i ? ", " : "", table[i].name);
+			}
+			warnf(l, "%s: unknown \"%s\"; use %s or none", l->at->key,
+				word, all);
+			return -1;
+		}
+		bits |= table[i].bit;
+	}
+	return bits;
+}
+
+#define WORDS(t) t, sizeof(t) / sizeof(t[0])
+
+static const struct word variant_words[] = {
+	{ "Urgent", 1 << RULE_VARIANT_URGENT },
+	{ "Shaded", 1 << RULE_VARIANT_SHADED },
+	{ "Maximized", 1 << RULE_VARIANT_MAXIMIZED },
+	{ "Borderless", 1 << RULE_VARIANT_BORDERLESS },
+	{ "Dialog", 1 << RULE_VARIANT_DIALOG },
+};
+
+static const struct word deny_words[] = {
+	{ "Maximize", RULE_DENY_MAXIMIZE },
+	{ "Fullscreen", RULE_DENY_FULLSCREEN },
+	{ "Iconify", RULE_DENY_ICONIFY },
+	{ "Activate", RULE_DENY_ACTIVATE },
+	{ "Move", RULE_DENY_MOVE },
+	{ "Resize", RULE_DENY_RESIZE },
+};
+
+static const struct word action_words[] = {
+	{ "Move", RULE_ACT_MOVE },
+	{ "Resize", RULE_ACT_RESIZE },
+	{ "Iconify", RULE_ACT_ICONIFY },
+	{ "Shade", RULE_ACT_SHADE },
+	{ "Maximize", RULE_ACT_MAXIMIZE },
+	{ "Fullscreen", RULE_ACT_FULLSCREEN },
+	{ "Close", RULE_ACT_CLOSE },
+	{ "Layer", RULE_ACT_LAYER },
+	{ "Omnipresent", RULE_ACT_OMNIPRESENT },
+};
+
+/* Title = "/regex/flags replacement": flags i (any case) and g (every
+ * match); the replacement may hold \0 to \9. */
+static void parse_title(struct loader *l, struct rule *r, const char *v) {
+	const char *end = v + 1;
+	if (*v != '/') {
+		goto bad;
+	}
+	while (*end && *end != '/') {
+		end += end[0] == '\\' && end[1] ? 2 : 1;
+	}
+	if (*end != '/') {
+		goto bad;
+	}
+	int flags = REG_EXTENDED;
+	bool global = false;
+	const char *s;
+	for (s = end + 1; *s && *s != ' ' && *s != '\t'; s++) {
+		if (*s == 'i') {
+			flags |= REG_ICASE;
+		} else if (*s == 'g') {
+			global = true;
+		} else {
+			warnf(l, "Title: unknown regex flag '%c'; use i or g", *s);
+			return;
+		}
+	}
+	if (*s) {
+		s++; /* one space between; the rest is the replacement */
+	}
+	char *re = strndup(v + 1, end - v - 1);
+	regex_t compiled;
+	int err = re ? regcomp(&compiled, re, flags) : REG_ESPACE;
+	if (err) {
+		char msg[128] = "out of memory";
+		if (re) {
+			regerror(err, &compiled, msg, sizeof(msg));
+		}
+		warnf(l, "Title: bad regex /%s/: %s", re ? re : "", msg);
+		free(re);
+		return;
+	}
+	free(re);
+	if (r->has_title) {
+		regfree(&r->title_re);
+		free(r->title_repl);
+	}
+	r->has_title = true;
+	r->title_global = global;
+	r->title_re = compiled;
+	r->title_repl = strdup(s);
+	return;
+bad:
+	warnf(l, "Title = \"%s\": write it like \"/ - Mozilla Firefox$/\" or "
+		"\"/^(.*) - (.*)$/ \\2: \\1\"", v);
+}
+
 /* Properties from the plan that aren't built yet: refused by name, so the
  * warning says so. */
 static const char *const planned[] = {
-	"Workspace", "Sticky", "Opacity", "Skip", "AllowedActions",
-	"DisallowedActions", "CfgDeny", "Title", "Decoration",
-	"Monitor",
+	"Workspace", "Sticky", "Opacity", "Skip", "Decoration",
 };
 
 static void load_prop(struct loader *l, struct rule *r) {
@@ -298,6 +427,24 @@ static void load_prop(struct loader *l, struct rule *r) {
 				"Centered, CenteredOnParent, UnderMouse or MouseNotUnder "
 				"(at most %d)", bad, PLACE_MAX);
 		}
+	} else if (strcasecmp(k, "Variant") == 0) {
+		int bits = parse_words(l, v, WORDS(variant_words));
+		p->variants = bits >= 0 ? bits : p->variants;
+	} else if (strcasecmp(k, "CfgDeny") == 0) {
+		int bits = parse_words(l, v, WORDS(deny_words));
+		p->deny = bits >= 0 ? bits : p->deny;
+	} else if (strcasecmp(k, "AllowedActions") == 0) {
+		int bits = parse_words(l, v, WORDS(action_words));
+		p->allowed = bits >= 0 ? bits : p->allowed;
+	} else if (strcasecmp(k, "DisallowedActions") == 0) {
+		int bits = parse_words(l, v, WORDS(action_words));
+		p->allowed = bits >= 0 ? RULE_ACT_ALL & ~bits : p->allowed;
+	} else if (strcasecmp(k, "Title") == 0) {
+		parse_title(l, r, v);
+	} else if (strcasecmp(k, "Monitor") == 0) {
+		free(r->monitor);
+		r->monitor = strdup(v);
+		p->monitor = r->monitor;
 	} else if (strcasecmp(k, "Group") == 0) {
 		free(r->group);
 		r->group = strdup(v);
@@ -358,6 +505,9 @@ void rules_load(struct rules *r, const struct conf *conf,
 	}
 }
 
+static bool rule_matches(const struct rule *rule, const char *app_id,
+		const char *title);
+
 static bool term_matches(const struct rule_term *t, const char *app_id,
 		const char *title) {
 	const char *s = t->field == FIELD_APP_ID ? app_id : title;
@@ -378,11 +528,7 @@ void rules_match(const struct rules *r, const char *app_id, const char *title,
 				(transient && !(rule->apply_on & RULE_ON_TRANSIENT))) {
 			continue;
 		}
-		bool hit = true;
-		for (size_t j = 0; j < rule->nterms && hit; j++) {
-			hit = term_matches(&rule->terms[j], app_id, title);
-		}
-		if (!hit) {
+		if (!rule_matches(rule, app_id, title)) {
 			continue;
 		}
 		const struct rule_props *p = &rule->props;
@@ -393,6 +539,12 @@ void rules_match(const struct rules *r, const char *app_id, const char *title,
 		MERGE(decor);
 		MERGE(focus);
 		MERGE(layer);
+		MERGE(variants);
+		MERGE(deny);
+		MERGE(allowed);
+		if (p->monitor) {
+			out->monitor = p->monitor;
+		}
 		/* Size and position merge apart, so one rule can size a window
 		 * and a later one place it. */
 		if (p->geometry.has_size) {
@@ -416,10 +568,106 @@ void rules_match(const struct rules *r, const char *app_id, const char *title,
 	}
 }
 
+static bool rule_matches(const struct rule *rule, const char *app_id,
+		const char *title) {
+	for (size_t j = 0; j < rule->nterms; j++) {
+		if (!term_matches(&rule->terms[j], app_id, title)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* Append n bytes of s to the string being built. */
+static bool append(char **buf, size_t *len, size_t *cap, const char *s,
+		size_t n) {
+	if (*len + n + 1 > *cap) {
+		size_t c = (*len + n + 1) * 2;
+		char *grown = realloc(*buf, c);
+		if (!grown) {
+			return false;
+		}
+		*buf = grown;
+		*cap = c;
+	}
+	memcpy(*buf + *len, s, n);
+	*len += n;
+	(*buf)[*len] = '\0';
+	return true;
+}
+
+static char *substitute(const struct rule *rule, const char *title) {
+	char *buf = NULL;
+	size_t len = 0, cap = 0;
+	regmatch_t m[10];
+	const char *s = title;
+	int eflags = 0;
+	bool ok = append(&buf, &len, &cap, "", 0);
+	while (ok && regexec(&rule->title_re, s, 10, m, eflags) == 0) {
+		ok = append(&buf, &len, &cap, s, m[0].rm_so);
+		for (const char *p = rule->title_repl; ok && *p; p++) {
+			if (p[0] == '\\' && p[1] >= '0' && p[1] <= '9') {
+				int g = *++p - '0';
+				if (m[g].rm_so >= 0) {
+					ok = append(&buf, &len, &cap, s + m[g].rm_so,
+						m[g].rm_eo - m[g].rm_so);
+				}
+			} else if (p[0] == '\\' && p[1] == '\\') {
+				ok = append(&buf, &len, &cap, ++p, 1);
+			} else {
+				ok = append(&buf, &len, &cap, p, 1);
+			}
+		}
+		if (m[0].rm_eo == m[0].rm_so) {
+			/* An empty match: step past one character. */
+			if (ok && s[m[0].rm_eo]) {
+				ok = append(&buf, &len, &cap, s + m[0].rm_eo, 1);
+			}
+			s += m[0].rm_eo + (s[m[0].rm_eo] != '\0');
+			if (!*s) {
+				break;
+			}
+		} else {
+			s += m[0].rm_eo;
+		}
+		eflags = REG_NOTBOL;
+		if (!rule->title_global) {
+			break;
+		}
+	}
+	if (ok) {
+		ok = append(&buf, &len, &cap, s, strlen(s));
+	}
+	if (!ok) {
+		free(buf);
+		return NULL;
+	}
+	return buf;
+}
+
+char *rules_title(const struct rules *r, const char *app_id,
+		const char *title, bool transient) {
+	const struct rule *last = NULL;
+	for (size_t i = 0; i < r->len; i++) {
+		const struct rule *rule = &r->rules[i];
+		if (rule->has_title &&
+				(!transient || (rule->apply_on & RULE_ON_TRANSIENT)) &&
+				rule_matches(rule, app_id, title)) {
+			last = rule;
+		}
+	}
+	return last ? substitute(last, title ? title : "") : NULL;
+}
+
 void rules_finish(struct rules *r) {
 	for (size_t i = 0; i < r->len; i++) {
 		free_terms(r->rules[i].terms, r->rules[i].nterms);
 		free(r->rules[i].group);
+		free(r->rules[i].monitor);
+		if (r->rules[i].has_title) {
+			regfree(&r->rules[i].title_re);
+			free(r->rules[i].title_repl);
+		}
 	}
 	free(r->rules);
 	*r = (struct rules){0};

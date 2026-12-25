@@ -52,6 +52,19 @@ struct view {
 	bool marked;                       /* for AttachMarked */
 	int rule_decor;                    /* -1, or a rule's Decor: 0 or 1 */
 	char *group;                       /* a rule's Group, or NULL */
+	unsigned rule_variants;            /* theme variants its rules turn on,
+	                                    * as 1 << enum theme_variant */
+	unsigned rule_deny;                /* RULE_DENY_*: app requests refused */
+	unsigned rule_allowed;             /* RULE_ACT_*: actions allowed */
+	char *shown_title;                 /* its title as a Title rule
+	                                    * rewrote it, or NULL */
 };
+
+/* The title to show for a window. */
+static inline const char *view_title(struct view *view) {
+	const char *t = view->shown_title ? view->shown_title :
+		view->impl->get_title(view);
+	return t ? t : "";
+}
 
 #endif
