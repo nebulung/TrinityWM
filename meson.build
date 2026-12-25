@@ -24,8 +24,16 @@ xdg_shell_header = custom_target('xdg-shell-protocol.h',
   command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'],
 )
 
+conf_lib = static_library('conf', 'src/conf.c')
+
 executable('trinitywm',
   ['src/trinitywm.c', xdg_shell_header],
   dependencies: [wlroots, wayland_server, xkbcommon],
+  link_with: conf_lib,
   install: true,
+)
+
+test('conf', executable('test_conf', 'tests/test_conf.c', link_with: conf_lib),
+  args: [meson.project_source_root() / 'config/trinitywm.conf',
+         meson.project_source_root() / 'themes/reliquary/theme.conf'],
 )

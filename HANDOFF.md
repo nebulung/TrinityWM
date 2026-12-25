@@ -12,7 +12,9 @@ nothing has been built. The folder is a git repository (cloned to
 Mint offers `libwlroots-dev` 0.17.1, so wlroots is not built from source.
 Commit 2 (tinywl-shaped compositor, Meson, input log) is done and runs
 nested with foot. Build deps are installed. The Mod-key test is done (see
-Decided). Next: commit 3. tinywl at tag 0.17.1 is MIT (the wlroots LICENSE; tinywl.c has no header of
+Decided). Commits 3 and 4 are done: shortcuts are hard-coded to Ctrl+Alt
+(Q close, N next, E quit) until commit 5; the parser is `src/conf.c`, tested
+by `meson test -C build`. Next: commit 5. tinywl at tag 0.17.1 is MIT (the wlroots LICENSE; tinywl.c has no header of
 its own), so keep that notice when deriving from it.
 
 | File | What it is | Status |
