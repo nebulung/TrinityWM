@@ -89,6 +89,18 @@ struct theme {
 		struct theme_box sides, outside, inside;
 		int corner;
 	} resize;
+
+	/* Small boxes of text, such as the keys typed in a key chain. With a
+	 * picture it is drawn nine-slice; without, as a plain box. */
+	struct {
+		cairo_surface_t *picture;   /* may be NULL */
+		struct theme_box slice;
+		enum theme_fill fill[4];
+		struct theme_box padding;   /* room around the text */
+		char *font;
+		struct theme_colour text, background, border_colour;
+		int border_width;
+	} popup;
 };
 
 /* The plain built-in theme. */

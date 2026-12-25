@@ -66,6 +66,7 @@
 #include "conf.h"
 #include "ctl.h"
 #include "frame.h"
+#include "popup.h"
 #include "settings.h"
 #include "theme.h"
 #include "view.h"
@@ -94,6 +95,8 @@ struct trinitywm_server {
 	struct wlr_allocator *allocator;
 	struct wlr_scene *scene;
 	struct wlr_scene_output_layout *scene_layout;
+	struct wlr_scene_tree *view_tree;    /* windows */
+	struct wlr_scene_tree *overlay_tree; /* popups, above every window */
 
 	struct wlr_xdg_shell *xdg_shell;
 	struct wl_listener new_xdg_surface;
@@ -142,6 +145,9 @@ struct trinitywm_server {
 	 * release either. */
 	int chain;
 	struct wl_event_source *chain_timer;
+	struct wl_event_source *chain_popup_timer;
+	struct popup *chain_popup;
+	bool chain_popup_shown;
 	uint32_t used_keys[16];
 	size_t nused_keys;
 
@@ -477,14 +483,48 @@ static void chain_text(struct trinitywm_server *server, char *buf,
 	}
 }
 
-/* Show the keys typed so far. The drawn popup comes next; for now, log. */
-static void chain_popup_update(struct trinitywm_server *server) {
-	if (server->chain < 0) {
-		return;
-	}
+static double frame_scale(struct trinitywm_server *server);
+
+/* The keys typed so far, at the top left of the first screen, as in
+ * Openbox. */
+static void show_chain_popup(struct trinitywm_server *server) {
 	char text[256];
 	chain_text(server, text, sizeof(text));
-	wlr_log(WLR_DEBUG, "Key chain: %s", text);
+	struct wlr_box area = {0};
+	if (!wl_list_empty(&server->outputs)) {
+		struct trinitywm_output *output =
+			wl_container_of(server->outputs.prev, output, link);
+		wlr_output_layout_get_box(server->output_layout,
+			output->wlr_output, &area);
+	}
+	popup_show(server->chain_popup, server->theme, text, frame_scale(server),
+		area.x + 10, area.y + 10);
+	server->chain_popup_shown = true;
+}
+
+static int chain_popup_timeout(void *data) {
+	struct trinitywm_server *server = data;
+	if (server->chain >= 0) {
+		show_chain_popup(server);
+	}
+	return 0;
+}
+
+/* After ChainPopupDelay in a chain, show the keys typed so far. */
+static void chain_popup_update(struct trinitywm_server *server) {
+	if (!server->chain_popup || !server->chain_popup_timer) {
+		return;
+	}
+	int delay = server->settings.chain_popup_delay;
+	if (server->chain < 0 || delay < 0) {
+		wl_event_source_timer_update(server->chain_popup_timer, 0);
+		popup_hide(server->chain_popup);
+		server->chain_popup_shown = false;
+	} else if (server->chain_popup_shown || delay == 0) {
+		show_chain_popup(server);
+	} else {
+		wl_event_source_timer_update(server->chain_popup_timer, delay);
+	}
 }
 
 static void set_chain(struct trinitywm_server *server, int chain) {
@@ -1756,7 +1796,7 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	view->server = server;
 	view->id = ++server->last_view_id;
 	wl_list_init(&view->link);
-	struct frame *frame = frame_create(&server->scene->tree, view, server->theme);
+	struct frame *frame = frame_create(server->view_tree, view, server->theme);
 	xv->xdg_toplevel = xdg_surface->toplevel;
 	view->content = wlr_scene_xdg_surface_create(frame->tree, xdg_surface);
 	xdg_surface->data = view->content;
@@ -2061,6 +2101,9 @@ int main(int argc, char *argv[]) {
 	 */
 	server.scene = wlr_scene_create();
 	server.scene_layout = wlr_scene_attach_output_layout(server.scene, server.output_layout);
+	server.view_tree = wlr_scene_tree_create(&server.scene->tree);
+	server.overlay_tree = wlr_scene_tree_create(&server.scene->tree);
+	server.chain_popup = popup_create(server.overlay_tree);
 
 	/* Set up xdg-shell version 3. The xdg-shell is a Wayland protocol which is
 	 * used for application windows. For more detail on shells, refer to
@@ -2180,10 +2223,15 @@ int main(int argc, char *argv[]) {
 		wl_event_loop_add_signal(loop, SIGINT, handle_exit_signal, &server),
 	};
 	server.chain_timer = wl_event_loop_add_timer(loop, chain_timeout, &server);
+	server.chain_popup_timer = wl_event_loop_add_timer(loop,
+		chain_popup_timeout, &server);
 	wl_display_run(server.wl_display);
 	reset_chains(&server, -1);
 	if (server.chain_timer) {
 		wl_event_source_remove(server.chain_timer);
+	}
+	if (server.chain_popup_timer) {
+		wl_event_source_remove(server.chain_popup_timer);
 	}
 	for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
 		if (signals[i]) {
@@ -2195,6 +2243,7 @@ int main(int argc, char *argv[]) {
 	/* Once wl_display_run returns, we destroy all clients then shut down the
 	 * server. */
 	wl_display_destroy_clients(server.wl_display);
+	popup_destroy(server.chain_popup);
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);
 	wlr_cursor_destroy(server.cursor);

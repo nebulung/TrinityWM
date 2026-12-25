@@ -100,6 +100,11 @@ static void set_builtin_layout(struct theme *t) {
 	t->resize.outside = (struct theme_box){0, 0, 0, 0};
 	t->resize.inside = (struct theme_box){4, 4, 4, 4};
 	t->resize.corner = 16;
+	t->popup.padding = (struct theme_box){10, 6, 10, 6};
+	t->popup.text = (struct theme_colour){0.93, 0.93, 0.93, 1};
+	t->popup.background = (struct theme_colour){0.12, 0.12, 0.12, 0.92};
+	t->popup.border_colour = (struct theme_colour){0.5, 0.5, 0.5, 1};
+	t->popup.border_width = 1;
 }
 
 static void clear_picture(struct theme_picture *p) {
@@ -144,6 +149,7 @@ struct theme *theme_builtin(void) {
 	struct theme *t = calloc(1, sizeof(*t));
 	t->name = strdup("built-in");
 	t->title.font = strdup("Sans Bold 10");
+	t->popup.font = strdup("Sans 11");
 	use_builtin_frame(t);
 	return t;
 }
@@ -155,8 +161,12 @@ void theme_destroy(struct theme *t) {
 	clear_picture(&t->frame);
 	clear_picture(&t->titlebar.picture);
 	clear_button(&t->close);
+	if (t->popup.picture) {
+		cairo_surface_destroy(t->popup.picture);
+	}
 	free(t->name);
 	free(t->title.font);
+	free(t->popup.font);
 	free(t);
 }
 
@@ -346,6 +356,8 @@ static const char *const known_keys[][12] = {
 	{"Buttons.Close", "Left", "Right", "Top", "Size", "Normal", "Unfocused",
 		"Hover", "Pressed"},
 	{"Resize", "Sides", "Outside", "Inside", "Corner"},
+	{"Popup", "Picture", "Slice", "Fill", "Padding", "Font", "Text",
+		"Background", "BorderColour", "BorderColor", "BorderWidth"},
 };
 
 static void warn_unknown(struct loader *ld) {
@@ -639,8 +651,25 @@ struct theme *theme_load_dir(const char *dir, conf_warn_fn warn, void *data) {
 	t->title.attention = t->title.focused;
 	get_colour(&ld, "Title", "Attention", &t->title.attention);
 
+	e = find(&ld, "Popup", "Font");
+	t->popup.font = strdup(e ? e->value : "Sans 11");
+
 	warn_unknown(&ld);
 	load_frame(&ld);
+	/* After the frame, which sets ImageScale and may reset the layout. */
+	get_box(&ld, "Popup", "Padding", &t->popup.padding);
+	get_colour(&ld, "Popup", "Text", &t->popup.text);
+	get_colour(&ld, "Popup", "Background", &t->popup.background);
+	get_colour(&ld, "Popup", "BorderColor", &t->popup.border_colour);
+	get_colour(&ld, "Popup", "BorderColour", &t->popup.border_colour);
+	get_ints(&ld, "Popup", "BorderWidth", &t->popup.border_width, 1, 0);
+	t->popup.picture = get_image(&ld, "Popup", "Picture");
+	if (t->popup.picture) {
+		get_fill(&ld, "Popup", t->popup.fill);
+		get_box(&ld, "Popup", "Slice", &t->popup.slice);
+		fit_slice(&ld, "Popup", &t->popup.slice, t->popup.picture,
+			t->image_scale);
+	}
 	widen_resize_zones(t);
 	conf_finish(&conf);
 	return t;

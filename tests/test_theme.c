@@ -219,6 +219,34 @@ static void test_fill_attention(void) {
 	theme_destroy(t);
 }
 
+static void test_popup(void) {
+	fresh_copy();
+	/* No frame picture: the built-in frame resets the layout, but the
+	 * popup keeps what the theme says. */
+	write_conf(
+		"Popup {\n"
+		"    Font = \"Serif 12\"  Text = \"#ff0000\"\n"
+		"    Background = \"#00ff0080\"  BorderColor = \"#0000ff\"\n"
+		"    BorderWidth = \"3\"  Padding = \"1 2 3 4\"\n"
+		"    Picture = \"frame-focused.png\"  Slice = \"10 10 10 10\"\n"
+		"    Fill = \"Tile\"  Wobble = \"1\"\n"
+		"}\n");
+	struct theme *t = load(tmp);
+	CHECK(warnings == 2); /* no Frame picture, and Wobble */
+	CHECK(strcmp(t->popup.font, "Serif 12") == 0);
+	CHECK(t->popup.text.r == 1 && t->popup.text.g == 0);
+	CHECK(t->popup.background.g == 1 && t->popup.background.a < 0.6);
+	CHECK(t->popup.border_colour.b == 1 && t->popup.border_width == 3);
+	CHECK(t->popup.padding.left == 1 && t->popup.padding.bottom == 4);
+	CHECK(t->popup.picture && t->popup.slice.left == 10);
+	CHECK(t->popup.fill[0] == THEME_FILL_TILE);
+	theme_destroy(t);
+
+	t = theme_builtin();
+	CHECK(t->popup.font && !t->popup.picture && t->popup.border_width == 1);
+	theme_destroy(t);
+}
+
 static void test_search(void) {
 	char parent[512];
 	snprintf(parent, sizeof(parent), "%s/..", reliquary);
@@ -256,6 +284,7 @@ int main(int argc, char *argv[]) {
 	test_broken_picture();
 	test_broken_conf();
 	test_fill_attention();
+	test_popup();
 	test_search();
 	for (int i = 0; files[i]; i++) {
 		char path[512];
