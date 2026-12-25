@@ -36,8 +36,8 @@ enum action_type {
 	ACTION_FOCUS,
 	ACTION_RAISE,
 	ACTION_LOWER,
-	ACTION_MOVE,        /* drag the window, from a mouse binding */
-	ACTION_RESIZE,      /* drag the nearest corner, from a mouse binding */
+	ACTION_MOVE,        /* drag the window; from a key, with the arrows */
+	ACTION_RESIZE,      /* drag the nearest corner; from a key, arrows */
 	ACTION_RECONFIGURE, /* reload settings and theme */
 	ACTION_EXIT,
 	ACTION_BREAKCHROOT, /* leave the key chain mode you are in */

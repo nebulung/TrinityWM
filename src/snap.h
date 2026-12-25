@@ -40,4 +40,10 @@ void snap_move(const struct snap_input *in, const struct snap_config *cfg,
 void snap_resize(const struct snap_input *in, const struct snap_config *cfg,
 	unsigned edges, struct snap_box prev, struct snap_box *want);
 
+/* Where an edge (one SNAP_*) of box goes when it jumps to the next line
+ * that way: a screen edge, or the side of a window beside it. Returns
+ * the edge's own place if there is none. */
+int snap_next_line(const struct snap_input *in, struct snap_box box,
+	unsigned edge);
+
 #endif

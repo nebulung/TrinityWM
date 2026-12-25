@@ -131,3 +131,45 @@ void snap_resize(const struct snap_input *in, const struct snap_config *cfg,
 		*len = hi - lo;
 	}
 }
+
+static void nearer(int line, int from, int dir, bool *found, int *best) {
+	if ((dir > 0 && line > from) || (dir < 0 && line < from)) {
+		if (!*found || (dir > 0 ? line < *best : line > *best)) {
+			*best = line;
+			*found = true;
+		}
+	}
+}
+
+int snap_next_line(const struct snap_input *in, struct snap_box box,
+		unsigned edge) {
+	bool horizontal = edge & (SNAP_LEFT | SNAP_RIGHT);
+	int dir = edge & (SNAP_RIGHT | SNAP_BOTTOM) ? 1 : -1;
+	int lo = horizontal ? box.x : box.y;
+	int from = lo + (dir > 0 ? (horizontal ? box.width : box.height) : 0);
+	int pos = horizontal ? box.y : box.x;
+	int len = horizontal ? box.height : box.width;
+	const struct snap_box *screens[] = { &in->area, &in->screen };
+	bool found = false;
+	int best = from;
+	for (int i = 0; i < 2; i++) {
+		const struct snap_box *s = screens[i];
+		int slo = horizontal ? s->x : s->y;
+		nearer(slo, from, dir, &found, &best);
+		nearer(slo + (horizontal ? s->width : s->height), from, dir,
+			&found, &best);
+	}
+	for (size_t i = 0; i < in->nothers; i++) {
+		const struct snap_box *o = &in->others[i];
+		int opos = horizontal ? o->y : o->x;
+		int olen = horizontal ? o->height : o->width;
+		if (!spans_meet(pos, len, opos, olen, 0)) {
+			continue;
+		}
+		int olo = horizontal ? o->x : o->y;
+		nearer(olo, from, dir, &found, &best);
+		nearer(olo + (horizontal ? o->width : o->height), from, dir,
+			&found, &best);
+	}
+	return best;
+}

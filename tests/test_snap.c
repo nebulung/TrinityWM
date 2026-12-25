@@ -90,10 +90,42 @@ static void test_resize(void) {
 	CHECK(w.x == 5);
 }
 
+static void test_next_line(void) {
+	struct snap_box other = {500, 200, 100, 100};
+	struct snap_input in = screen_only();
+	in.others = &other;
+	in.nothers = 1;
+	struct snap_box b = {100, 220, 200, 50};
+	/* Right: to the window beside it, then past its far side. */
+	CHECK(snap_next_line(&in, b, SNAP_RIGHT) == 500);
+	b.x = 300;
+	CHECK(snap_next_line(&in, b, SNAP_RIGHT) == 600);
+	b.x = 400;
+	CHECK(snap_next_line(&in, b, SNAP_RIGHT) == 1000);
+	/* Left: the screen edge. */
+	CHECK(snap_next_line(&in, b, SNAP_LEFT) == 0);
+	/* Up: the window's top, the panel's edge, then the screen's. */
+	CHECK(snap_next_line(&in, b, SNAP_TOP) == 200);
+	b.x = 0;
+	CHECK(snap_next_line(&in, b, SNAP_TOP) == 30);
+	b.y = 30;
+	CHECK(snap_next_line(&in, b, SNAP_TOP) == 0);
+	/* A window not beside it is passed by. */
+	b = (struct snap_box){100, 400, 200, 50};
+	CHECK(snap_next_line(&in, b, SNAP_RIGHT) == 1000);
+	/* Nothing further: stays. */
+	b.x = 800;
+	CHECK(snap_next_line(&in, b, SNAP_RIGHT) == 1000);
+	b.x = 0;
+	b.y = 0;
+	CHECK(snap_next_line(&in, b, SNAP_TOP) == 0);
+}
+
 int main(void) {
 	test_edges();
 	test_windows();
 	test_resize();
+	test_next_line();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;

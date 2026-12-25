@@ -138,6 +138,18 @@ struct trinitywm_server {
 	uint32_t resize_edges;
 	/* The ways a resized window was maximised, on the sides dragged. */
 	unsigned grab_max;
+	/* A move or resize driven by the arrow keys, not the pointer. */
+	bool grab_keys;
+	/* The grabbed frame as it was, for Esc to put back. */
+	struct {
+		int x, y, width, height;
+		unsigned maximized;
+		struct wlr_box restore;
+	} grab_orig;
+	/* Holding an arrow during a keyboard grab repeats it. */
+	struct wl_event_source *repeat_timer;
+	struct trinitywm_keyboard *repeat_keyboard;
+	uint32_t repeat_keycode;
 	/* The button of a Mod+drag grab, which the client never saw pressed;
 	 * 0 for a move or resize the client asked for. */
 	uint32_t grab_button;
@@ -364,6 +376,9 @@ static void spawn(const char *command) {
 static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 	uint32_t edges);
 static void reset_cursor_mode(struct trinitywm_server *server);
+static bool grab_key(struct trinitywm_keyboard *keyboard, uint32_t keycode);
+static void stop_repeat(struct trinitywm_server *server);
+static void grab_unmaximize(struct view *view, uint32_t edges);
 static void forget_buttons(struct trinitywm_server *server,
 	struct frame *frame);
 static void idle_reconfigure(void *data);
@@ -1040,7 +1055,17 @@ static bool run_list(struct trinitywm_server *server,
 			break;
 		case ACTION_MOVE:
 		case ACTION_RESIZE:
-			if (view && server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH) {
+			if (view && server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH &&
+					context < 0) {
+				/* From a key: move or resize with the arrows. */
+				server->grab_keys = true;
+				start_grab(view, a->type == ACTION_RESIZE ?
+					TINYWL_CURSOR_RESIZE : TINYWL_CURSOR_MOVE, 0);
+				if (server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH) {
+					server->grab_keys = false;
+				}
+			} else if (view &&
+					server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH) {
 				drag_view(server, view, a->type == ACTION_RESIZE, context);
 				if (server->press.active &&
 						server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
@@ -1400,6 +1425,9 @@ static bool handle_key_press(struct trinitywm_keyboard *keyboard,
 		uint32_t keycode) {
 	struct trinitywm_server *server = keyboard->server;
 	const struct settings *s = &server->settings;
+	if (grab_key(keyboard, keycode)) {
+		return true;
+	}
 	if (server->chain < 0 && shortcuts_inhibited(server)) {
 		return false;
 	}
@@ -1459,6 +1487,9 @@ static void keyboard_handle_key(
 			return;
 		}
 	} else {
+		if (keycode == server->repeat_keycode) {
+			stop_repeat(server);
+		}
 		for (size_t i = 0; i < server->nused_keys; i++) {
 			if (server->used_keys[i] == keycode) {
 				server->used_keys[i] =
@@ -1481,6 +1512,9 @@ static void keyboard_handle_destroy(struct wl_listener *listener, void *data) {
 	 */
 	struct trinitywm_keyboard *keyboard =
 		wl_container_of(listener, keyboard, destroy);
+	if (keyboard->server->repeat_keyboard == keyboard) {
+		stop_repeat(keyboard->server);
+	}
 	wl_list_remove(&keyboard->modifiers.link);
 	wl_list_remove(&keyboard->key.link);
 	wl_list_remove(&keyboard->destroy.link);
@@ -1624,6 +1658,8 @@ static void reset_cursor_mode(struct trinitywm_server *server) {
 	server->cursor_mode = TINYWL_CURSOR_PASSTHROUGH;
 	server->grabbed_view = NULL;
 	server->grab_button = 0;
+	server->grab_keys = false;
+	stop_repeat(server);
 }
 
 static struct snap_box to_snap_box(struct place_box b) {
@@ -1838,6 +1874,199 @@ static void end_grab(struct trinitywm_server *server) {
 	reset_cursor_mode(server);
 }
 
+/* Esc: put the grabbed frame back as it was before the grab. */
+static void cancel_grab(struct trinitywm_server *server) {
+	struct view *view = server->grabbed_view;
+	if (view) {
+		struct frame *f = view->frame;
+		f->restore = server->grab_orig.restore;
+		if (f->maximized != server->grab_orig.maximized) {
+			f->maximized = server->grab_orig.maximized;
+			view->impl->set_maximized(view,
+				f->maximized & FRAME_MAX_HORIZONTAL,
+				f->maximized & FRAME_MAX_VERTICAL);
+			frame_update_buttons(f);
+		}
+		frame_set_position(f, server->grab_orig.x, server->grab_orig.y);
+		view->impl->set_size(view, server->grab_orig.width,
+			server->grab_orig.height);
+	}
+	server->grab_max = 0;
+	reset_cursor_mode(server);
+}
+
+static void stop_repeat(struct trinitywm_server *server) {
+	server->repeat_keycode = 0;
+	server->repeat_keyboard = NULL;
+	if (server->repeat_timer) {
+		wl_event_source_timer_update(server->repeat_timer, 0);
+	}
+}
+
+static int repeat_key(void *data) {
+	struct trinitywm_server *server = data;
+	struct trinitywm_keyboard *keyboard = server->repeat_keyboard;
+	if (!keyboard || !server->grab_keys) {
+		return 0;
+	}
+	int32_t rate = keyboard->wlr_keyboard->repeat_info.rate;
+	uint32_t keycode = server->repeat_keycode;
+	grab_key(keyboard, keycode);
+	if (server->repeat_keycode == keycode && rate > 0) {
+		wl_event_source_timer_update(server->repeat_timer, 1000 / rate);
+	}
+	return 0;
+}
+
+/* One arrow step of a keyboard move: dx, dy are -1, 0 or 1. Shift jumps
+ * to the next edge that way. */
+static void key_move(struct trinitywm_server *server, int dx, int dy,
+		int step, bool jump) {
+	struct view *view = server->grabbed_view;
+	int x, y;
+	frame_get_position(view->frame, &x, &y);
+	if (jump) {
+		struct snap_input in;
+		snap_input(view, &in);
+		struct snap_box box = to_snap_box(frame_place_box(view));
+		unsigned edge = dx > 0 ? SNAP_RIGHT : dx < 0 ? SNAP_LEFT :
+			dy > 0 ? SNAP_BOTTOM : SNAP_TOP;
+		int line = snap_next_line(&in, box, edge);
+		free((void *)in.others);
+		x += dx > 0 ? line - (box.x + box.width) : dx < 0 ? line - box.x : 0;
+		y += dy > 0 ? line - (box.y + box.height) : dy < 0 ? line - box.y : 0;
+	} else {
+		x += dx * step;
+		y += dy * step;
+	}
+	frame_set_position(view->frame, x, y);
+}
+
+/* One arrow step of a keyboard resize. The first arrow each way picks
+ * the side that moves; after that, the arrow toward it grows the window
+ * and the other shrinks it. Shift jumps to the next edge. */
+static void key_resize(struct trinitywm_server *server, int dx, int dy,
+		int step, bool jump) {
+	struct view *view = server->grabbed_view;
+	struct frame *f = view->frame;
+	uint32_t *edges = &server->resize_edges;
+	uint32_t axis = dx ? WLR_EDGE_LEFT | WLR_EDGE_RIGHT :
+		WLR_EDGE_TOP | WLR_EDGE_BOTTOM;
+	uint32_t toward = dx > 0 ? WLR_EDGE_RIGHT : dx < 0 ? WLR_EDGE_LEFT :
+		dy > 0 ? WLR_EDGE_BOTTOM : WLR_EDGE_TOP;
+	if (dy && f->shaded) {
+		return;
+	}
+	if (!(*edges & axis)) {
+		*edges |= toward;
+		grab_unmaximize(view, toward);
+	}
+	uint32_t side = *edges & axis;
+	struct wlr_box *g = &server->grab_geobox;
+	int l = g->x, t = g->y, r = g->x + g->width, b = g->y + g->height;
+	int *e = side == WLR_EDGE_LEFT ? &l : side == WLR_EDGE_RIGHT ? &r :
+		side == WLR_EDGE_TOP ? &t : &b;
+	int d = dx ? dx : dy;
+	if (jump) {
+		/* Jump that side of the frame's outer box, from where it is. */
+		struct theme_box fb = frame_border(f);
+		struct snap_input in;
+		snap_input(view, &in);
+		struct snap_box box = { l - fb.left, t - fb.top,
+			r - l + fb.left + fb.right, b - t + fb.top + fb.bottom };
+		int out = side == WLR_EDGE_LEFT ? box.x :
+			side == WLR_EDGE_RIGHT ? box.x + box.width :
+			side == WLR_EDGE_TOP ? box.y : box.y + box.height;
+		/* A thin box at that side, looking the arrow's way. */
+		struct snap_box at = dx ? (struct snap_box){ out, box.y, 0,
+			box.height } : (struct snap_box){ box.x, out, box.width, 0 };
+		int line = snap_next_line(&in, at, toward);
+		free((void *)in.others);
+		*e += line - out;
+	} else {
+		*e += d * step;
+	}
+
+	int min_w, min_h, max_w, max_h;
+	view_size_limits(view, &min_w, &min_h, &max_w, &max_h);
+	int w = clamp_size(r - l, min_w, max_w);
+	int h = clamp_size(b - t, min_h, max_h);
+	if (*edges & WLR_EDGE_LEFT) {
+		l = r - w;
+	} else {
+		r = l + w;
+	}
+	if (*edges & WLR_EDGE_TOP) {
+		t = b - h;
+	} else {
+		b = t + h;
+	}
+	*g = (struct wlr_box){ l, t, r - l, b - t };
+	struct theme_box fb = frame_border(f);
+	frame_set_position(f, l - fb.left, t - fb.top);
+	view->impl->set_size(view, r - l, b - t);
+}
+
+/* A key during a move or resize. Esc cancels it and Enter ends it; in
+ * one the keyboard drives, the arrows move or resize (Ctrl for 1 px,
+ * Shift to the next edge), and no other key gets through. Returns true
+ * if the key was used. */
+static bool grab_key(struct trinitywm_keyboard *keyboard, uint32_t keycode) {
+	struct trinitywm_server *server = keyboard->server;
+	if ((server->cursor_mode != TINYWL_CURSOR_MOVE &&
+			server->cursor_mode != TINYWL_CURSOR_RESIZE) ||
+			!server->grabbed_view) {
+		return false;
+	}
+	uint32_t mods = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
+	const xkb_keysym_t *syms;
+	int nsyms = xkb_state_key_get_syms(keyboard->wlr_keyboard->xkb_state,
+		keycode, &syms);
+	for (int i = 0; i < nsyms; i++) {
+		int dx = 0, dy = 0;
+		switch (syms[i]) {
+		case XKB_KEY_Escape:
+			cancel_grab(server);
+			wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr,
+				"default");
+			return true;
+		case XKB_KEY_Return:
+		case XKB_KEY_KP_Enter:
+			end_grab(server);
+			wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr,
+				"default");
+			return true;
+		case XKB_KEY_Left:  case XKB_KEY_KP_Left:  dx = -1; break;
+		case XKB_KEY_Right: case XKB_KEY_KP_Right: dx = 1;  break;
+		case XKB_KEY_Up:    case XKB_KEY_KP_Up:    dy = -1; break;
+		case XKB_KEY_Down:  case XKB_KEY_KP_Down:  dy = 1;  break;
+		default:
+			continue;
+		}
+		if (!server->grab_keys) {
+			return false;
+		}
+		int step = mods & WLR_MODIFIER_CTRL ? 1 : 8;
+		bool jump = mods & WLR_MODIFIER_SHIFT;
+		if (server->cursor_mode == TINYWL_CURSOR_MOVE) {
+			key_move(server, dx, dy, step, jump);
+		} else {
+			key_resize(server, dx, dy, step, jump);
+		}
+		if (server->repeat_keycode != keycode && server->repeat_timer &&
+				keyboard->wlr_keyboard->repeat_info.delay > 0) {
+			server->repeat_keycode = keycode;
+			server->repeat_keyboard = keyboard;
+			wl_event_source_timer_update(server->repeat_timer,
+				keyboard->wlr_keyboard->repeat_info.delay);
+		}
+		return true;
+	}
+	/* Other keys: kept from apps during a keyboard grab, so a stray key
+	 * isn't typed into the window being moved. Modifiers pass. */
+	return server->grab_keys && !is_modifier_key(keyboard, keycode);
+}
+
 /* The frame button under the pointer; frame is NULL for none. */
 static struct button_ref button_under_cursor(struct trinitywm_server *server) {
 	double sx, sy;
@@ -2012,7 +2241,9 @@ static bool mouse_swallows(const struct settings *s,
 
 static void process_cursor_motion(struct trinitywm_server *server, uint32_t time) {
 	/* If the mode is non-passthrough, delegate to those functions. */
-	if (server->cursor_mode == TINYWL_CURSOR_MOVE) {
+	if (server->grab_keys) {
+		return;
+	} else if (server->cursor_mode == TINYWL_CURSOR_MOVE) {
 		process_cursor_move(server, time);
 		return;
 	} else if (server->cursor_mode == TINYWL_CURSOR_RESIZE) {
@@ -2395,6 +2626,26 @@ static void begin_interactive(struct view *view,
 	start_grab(view, mode, edges);
 }
 
+/* Dragging a maximised side unmaximises that way only; end_grab
+ * maximises it again if it is dragged back. */
+static void grab_unmaximize(struct view *view, uint32_t edges) {
+	struct frame *f = view->frame;
+	unsigned dragged =
+		(edges & (WLR_EDGE_LEFT | WLR_EDGE_RIGHT) ?
+			FRAME_MAX_HORIZONTAL : 0) |
+		(edges & (WLR_EDGE_TOP | WLR_EDGE_BOTTOM) ?
+			FRAME_MAX_VERTICAL : 0);
+	dragged &= f->maximized;
+	if (dragged) {
+		view->server->grab_max |= dragged;
+		f->maximized &= ~dragged;
+		view->impl->set_maximized(view,
+			f->maximized & FRAME_MAX_HORIZONTAL,
+			f->maximized & FRAME_MAX_VERTICAL);
+		frame_update_buttons(f);
+	}
+}
+
 static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 		uint32_t edges) {
 	struct trinitywm_server *server = view->server;
@@ -2411,17 +2662,24 @@ static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 		return;
 	}
 	server->grab_max = 0;
+	frame_get_position(f, &server->grab_orig.x, &server->grab_orig.y);
+	view->impl->get_target_size(view, &server->grab_orig.width,
+		&server->grab_orig.height);
+	server->grab_orig.maximized = f->maximized;
+	server->grab_orig.restore = f->restore;
 	if (mode == TINYWL_CURSOR_MOVE && f->maximized) {
 		/* Moving a maximised window restores it under the pointer: at the
 		 * same place across it, and with its top where it was. */
 		struct wlr_box cur = view_box(view);
 		struct wlr_box *r = &f->restore;
-		if (f->maximized & FRAME_MAX_HORIZONTAL) {
+		if (server->grab_keys) {
+			/* From the keyboard it goes back to where it was. */
+		} else if (f->maximized & FRAME_MAX_HORIZONTAL) {
 			double across = cur.width > 0 ?
 				(server->cursor->x - cur.x) / cur.width : 0.5;
 			r->x = server->cursor->x - across * r->width;
 		}
-		if (f->maximized & FRAME_MAX_VERTICAL) {
+		if ((f->maximized & FRAME_MAX_VERTICAL) && !server->grab_keys) {
 			r->y = cur.y;
 		}
 		view_maximize(view, 0);
@@ -2429,25 +2687,11 @@ static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 		if (f->shaded) {
 			/* A shaded window only gets wider or narrower. */
 			edges &= WLR_EDGE_LEFT | WLR_EDGE_RIGHT;
-			if (!edges) {
+			if (!edges && !server->grab_keys) {
 				return;
 			}
 		}
-		/* Dragging a maximised side unmaximises that way only;
-		 * end_grab maximises it again if it is dragged back. */
-		unsigned dragged =
-			(edges & (WLR_EDGE_LEFT | WLR_EDGE_RIGHT) ?
-				FRAME_MAX_HORIZONTAL : 0) |
-			(edges & (WLR_EDGE_TOP | WLR_EDGE_BOTTOM) ?
-				FRAME_MAX_VERTICAL : 0);
-		server->grab_max = f->maximized & dragged;
-		if (server->grab_max) {
-			f->maximized &= ~dragged;
-			view->impl->set_maximized(view,
-				f->maximized & FRAME_MAX_HORIZONTAL,
-				f->maximized & FRAME_MAX_VERTICAL);
-			frame_update_buttons(f);
-		}
+		grab_unmaximize(view, edges);
 	}
 	server->grabbed_view = view;
 	server->cursor_mode = mode;
@@ -3443,10 +3687,14 @@ int main(int argc, char *argv[]) {
 		wl_event_loop_add_signal(loop, SIGINT, handle_exit_signal, &server),
 	};
 	server.chain_timer = wl_event_loop_add_timer(loop, chain_timeout, &server);
+	server.repeat_timer = wl_event_loop_add_timer(loop, repeat_key, &server);
 	server.chain_popup_timer = wl_event_loop_add_timer(loop,
 		chain_popup_timeout, &server);
 	wl_display_run(server.wl_display);
 	reset_chains(&server, -1);
+	if (server.repeat_timer) {
+		wl_event_source_remove(server.repeat_timer);
+	}
 	if (server.chain_timer) {
 		wl_event_source_remove(server.chain_timer);
 	}

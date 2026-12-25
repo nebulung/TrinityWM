@@ -68,7 +68,7 @@ static void test_if(void) {
 	RT("If focused { Close } Else Lower", K,
 		"ERR: Else needs { and actions after it");
 	RT("If focused { Close } Lower", K, "ERR: expected ; at \"Lower\"");
-	RT("If focused { Move }", K, "ERR: Move can't be used in a key binding");
+	RT("If focused { GroupingDrag }", K, "ERR: GroupingDrag can't be used in a key binding");
 	RT("If focused { None }", K, "ERR: None must be alone");
 	RT("Maximize", K, "Maximize");
 	RT("ToggleMaximize vert", K, "ToggleMaximize vertical");
@@ -144,8 +144,9 @@ int main(void) {
 	RT("", K, "None");
 	RT("Focus; Raise; Move", M, "Focus; Raise; Move");
 	RT("Resize", M, "Resize");
+	RT("Move; Resize", K, "Move; Resize");
 
-	RT("Move", K, "ERR: Move can't be used in a key binding");
+	RT("GroupingDrag", K, "ERR: GroupingDrag can't be used in a key binding");
 	RT("Execute", K, "ERR: Execute needs a command after it");
 	RT("Close now", K, "ERR: Close takes nothing after it");
 	RT("Kill", K, "ERR: Kill isn't built yet");

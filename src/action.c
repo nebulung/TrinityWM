@@ -32,8 +32,8 @@ static const struct {
 	{"Raise",       ACTION_RAISE,       ARG_NONE,    IN_ALL},
 	{"Lower",       ACTION_LOWER,       ARG_NONE,    IN_ALL},
 	/* Keyboard move and resize come in milestone 5. */
-	{"Move",        ACTION_MOVE,        ARG_NONE,    ACTION_IN_MOUSE},
-	{"Resize",      ACTION_RESIZE,      ARG_NONE,    ACTION_IN_MOUSE},
+	{"Move",        ACTION_MOVE,        ARG_NONE,    ACTION_IN_MOUSE | ACTION_IN_KEY},
+	{"Resize",      ACTION_RESIZE,      ARG_NONE,    ACTION_IN_MOUSE | ACTION_IN_KEY},
 	{"Reconfigure", ACTION_RECONFIGURE, ARG_NONE,    IN_ALL},
 	{"Exit",        ACTION_EXIT,        ARG_NONE,    IN_ALL},
 	{"BreakChroot", ACTION_BREAKCHROOT, ARG_NONE,    IN_ALL},

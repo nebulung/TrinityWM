@@ -147,7 +147,7 @@ static void test_mistakes(void) {
 		"Keys {\n Mod+Nope = \"Close\"\n",
 		"Keys {\n Mod++Q = \"Close\"\n",
 		"Keys {\n Mod+Q = \"Destroy\"\n",
-		"Keys {\n Mod+Q = \"Move\"\n",
+		"Keys {\n Mod+Q = \"GroupingDrag\"\n",
 		"Keys {\n Mod+Q = \"Exec\"\n",
 		"Keys {\n Mod+Q = \"Execfoo\"\n",
 		"Mouse {\n Mod+Left = \"Kill\"\n",
