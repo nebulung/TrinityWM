@@ -29,7 +29,7 @@ its own), so keep that notice when deriving from it.
 | `config/trinitywm.conf` | The settings format, with the defaults | Approved |
 | `docs/theme-reference.conf` | The theme format, explained key by key | Approved |
 | `themes/smoke/` | The default theme, with its `make-art.py` | Added 2026-12-25 |
-| `theme-preview/index.html` | Preview of three looks and the bar; open in a browser | Reference only |
+| `theme-preview/index.html` | Preview of two looks; open in a browser | Reference only |
 | `Emerald Theme/` | "A New Hope" by jurialmunkey, for inspiration | Never commit or bundle: no licence found |
 
 ## Decided
