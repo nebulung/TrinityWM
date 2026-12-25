@@ -43,13 +43,13 @@ static void test_basic(void) {
 	parse(&c,
 		"# comment\n"
 		"General {\n"
-		"    Theme = \"reliquary\"   # trailing comment\n"
+		"    Theme = \"smoke\"   # trailing comment\n"
 		"    Terminal = \"foot # not a comment\"\n"
 		"}\n"
 		"Keys { Mod+Shift+E = \"Quit\" Mod+Q = \"Close\" }\n");
 	CHECK(warnings == 0);
 	CHECK(c.len == 4);
-	CHECK(eq(conf_get(&c, "General", "Theme"), "reliquary"));
+	CHECK(eq(conf_get(&c, "General", "Theme"), "smoke"));
 	CHECK(eq(conf_get(&c, "general", "TERMINAL"), "foot # not a comment"));
 	CHECK(eq(conf_get(&c, "Keys", "Mod+Shift+E"), "Quit"));
 	CHECK(eq(conf_get(&c, "Keys", "Mod+Q"), "Close"));
@@ -330,7 +330,7 @@ int main(int argc, char **argv) {
 	test_quoted_names();
 	if (argc == 3) {
 		test_real_file(argv[1], "General", "NestedModifier", "Ctrl+Alt");
-		test_real_file(argv[2], "Buttons.Close", "Size", "20 20");
+		test_real_file(argv[2], "Buttons.Close", "Size", "16 16");
 	}
 	if (failures == 0) {
 		printf("conf tests passed\n");

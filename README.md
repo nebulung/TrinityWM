@@ -119,20 +119,19 @@ command at startup. Set `TRINITYWM_DEBUG=1` for wlroots' debug log.
 window it finds TrinityWM by itself when only one is running.
 
 `ninja -C build install` installs the program, `trinitywm-ctl`, the
-system settings file and both themes
+system settings file and the Smoke theme
 under the Meson prefix (`/usr/local` by default).
 
 ## Themes
 
 TrinityWM looks for the theme named in the settings (`Theme = "..."`) in
 `~/.config/trinitywm/themes/<name>/`, then in this source tree's `themes/`
-folder, then in the installed themes. `themes/reliquary/theme.conf`
+folder, then in the installed themes. `docs/theme-reference.conf`
 explains every key. Copy that folder, rename it, change its pictures or
 numbers, and restart TrinityWM to see the change.
 
-Two themes are included: Smoke, a plain sheet of dark glass and the default,
-and Reliquary, black iron with stained glass. Each theme's pictures are drawn
-by the `make-art.py` in its folder.
+One theme is included: Smoke, a plain sheet of dark glass and the default.
+Its pictures are drawn by the `make-art.py` in its folder.
 
 ## Credits
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Tests for parts: nine-slice through parts must draw exactly what the old
- * nine-slice code drew, and tiling must repeat. Argument: the Reliquary
+ * nine-slice code drew, and tiling must repeat. Argument: the Smoke
  * folder. */
 #include "../src/parts.h"
 
@@ -119,7 +119,7 @@ static void compare(cairo_surface_t *image, double image_scale,
 	}
 }
 
-static void test_reliquary(const char *dir) {
+static void test_smoke(const char *dir) {
 	struct theme *t = theme_load_dir(dir, NULL, NULL);
 	CHECK(t);
 	compare(t->frame.focused, t->image_scale, t->frame.slice);
@@ -175,10 +175,10 @@ static void test_nine_slice_fill(void) {
 
 int main(int argc, char **argv) {
 	if (argc < 2) {
-		fprintf(stderr, "usage: %s RELIQUARY_DIR\n", argv[0]);
+		fprintf(stderr, "usage: %s SMOKE_DIR\n", argv[0]);
 		return 2;
 	}
-	test_reliquary(argv[1]);
+	test_smoke(argv[1]);
 	test_tile();
 	test_nine_slice_fill();
 	if (failures) {

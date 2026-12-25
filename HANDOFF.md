@@ -18,8 +18,7 @@ implementation), `src/frame.c` (the frame object: drawing, hit testing,
 Close button), `src/theme.c` (theme.conf loader and the plain built-in
 theme), `src/settings.c` and `src/conf.c`. `meson test -C build` runs the
 conf, settings and theme tests. Nested, Mod is NestedModifier (Ctrl+Alt).
-The default theme is now Smoke (`themes/smoke`), which is simpler; Reliquary
-stays as a second theme. Next: the TTY smoke test (agree quit/recovery steps first).
+The default theme is now Smoke (`themes/smoke`), the only theme; Reliquary was removed. Next: the TTY smoke test (agree quit/recovery steps first).
 tinywl at tag 0.17.1 is MIT (the wlroots LICENSE; tinywl.c has no header of
 its own), so keep that notice when deriving from it.
 
@@ -28,17 +27,15 @@ its own), so keep that notice when deriving from it.
 | `TrinityWM.md` | The brief | The user's own; don't change it unasked |
 | `CLAUDE.md` | Working rules: keep chats short | Applies on the laptop too |
 | `config/trinitywm.conf` | The settings format, with the defaults | Approved |
-| `themes/reliquary/theme.conf` | The theme format, explained key by key | Approved |
+| `docs/theme-reference.conf` | The theme format, explained key by key | Approved |
 | `themes/smoke/` | The default theme, with its `make-art.py` | Added 2026-12-25 |
-| `themes/reliquary/make-art.py` | Draws the theme's six PNGs (needs Pillow) | Works; matches the preview |
 | `theme-preview/index.html` | Preview of three looks and the bar; open in a browser | Reference only |
 | `Emerald Theme/` | "A New Hope" by jurialmunkey, for inspiration | Never commit or bundle: no licence found |
 
 ## Decided
 
 - **Look:** Smoke, a plain sheet of dark glass whose only colour is the Close
-  button, is the default. Reliquary, black iron with a strip of stained glass,
-  is kept as a second theme.
+  button, is the default and only theme. Reliquary was removed.
 - **Formats:** both files use `Section { Key = "value" }`, so one parser reads
   both. The comments in the two files are the specification. Ask the user
   before changing either format.
@@ -47,7 +44,7 @@ its own), so keep that notice when deriving from it.
 - **Extras the user approved beyond the brief:** the `Mouse` section
   (Mod+drag to move or resize) and the `Exec` action.
 - **`Width = "Title"`** in the theme's `Titlebar` section fits the titlebar
-  pictures to the title text. Reliquary doesn't use it, so test it separately.
+  pictures to the title text. Smoke doesn't use it, so test it separately.
 - **Bar:** a separate layer-shell program in milestone two, not part of the
   window manager. The commented-out `Bar` section in `theme.conf` is a sketch
   for it, and its pictures don't exist yet.

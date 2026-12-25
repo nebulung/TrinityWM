@@ -16,7 +16,6 @@ add_project_arguments(
   '-DTRINITYWM_INSTALLED_THEMES="@0@"'.format(theme_dir),
   language: 'c')
 install_subdir('themes/smoke', install_dir: theme_dir)
-install_subdir('themes/reliquary', install_dir: theme_dir)
 
 # The system settings file, read before the user's own.
 config_dir = get_option('prefix') / get_option('datadir') / 'trinitywm'
@@ -69,17 +68,17 @@ executable('trinitywm-ctl', 'tools/trinitywm-ctl.c', install: true)
 
 test('conf', executable('test_conf', 'tests/test_conf.c', link_with: conf_lib),
   args: [meson.project_source_root() / 'config/trinitywm.conf',
-         meson.project_source_root() / 'themes/reliquary/theme.conf'],
+         meson.project_source_root() / 'themes/smoke/theme.conf'],
 )
 
 test('theme', executable('test_theme', 'tests/test_theme.c',
     dependencies: [cairo], link_with: [theme_lib, conf_lib]),
-  args: [meson.project_source_root() / 'themes/reliquary'],
+  args: [meson.project_source_root() / 'themes/smoke'],
 )
 
 test('parts', executable('test_parts', 'tests/test_parts.c',
     dependencies: [cairo], link_with: [parts_lib, theme_lib, conf_lib]),
-  args: [meson.project_source_root() / 'themes/reliquary'],
+  args: [meson.project_source_root() / 'themes/smoke'],
 )
 
 test('action', executable('test_action', 'tests/test_action.c',

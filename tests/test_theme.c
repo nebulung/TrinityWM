@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Tests for the theme loader: the example theme, missing and broken
- * pictures, and broken theme.conf files. Argument: the Reliquary folder. */
+ * pictures, and broken theme.conf files. Argument: the Smoke folder. */
 #define _POSIX_C_SOURCE 200809L
 #include "../src/theme.h"
 
@@ -28,7 +28,7 @@ static void count_warn(void *data, const char *name, int line, const char *msg) 
 	} \
 } while (0)
 
-static const char *reliquary;
+static const char *smoke;
 static char tmp[256];
 
 static void copy_file(const char *from, const char *to) {
@@ -50,11 +50,11 @@ static const char *const files[] = {"theme.conf", "frame-focused.png",
 	"frame-unfocused.png", "close-normal.png", "close-unfocused.png",
 	"close-hover.png", "close-pressed.png", NULL};
 
-/* A fresh copy of Reliquary in tmp. */
+/* A fresh copy of Smoke in tmp. */
 static void fresh_copy(void) {
 	for (int i = 0; files[i]; i++) {
 		char from[512], to[512];
-		snprintf(from, sizeof(from), "%s/%s", reliquary, files[i]);
+		snprintf(from, sizeof(from), "%s/%s", smoke, files[i]);
 		snprintf(to, sizeof(to), "%s/%s", tmp, files[i]);
 		copy_file(from, to);
 	}
@@ -66,31 +66,31 @@ static struct theme *load(const char *dir) {
 	return theme_load_dir(dir, count_warn, NULL);
 }
 
-static void test_reliquary(void) {
-	struct theme *t = load(reliquary);
+static void test_smoke(void) {
+	struct theme *t = load(smoke);
 	CHECK(warnings == 0);
-	CHECK(strcmp(t->name, "Reliquary") == 0);
+	CHECK(strcmp(t->name, "Smoke") == 0);
 	CHECK(t->image_scale == 2);
-	CHECK(t->border.left == 44 && t->border.top == 70 &&
-		t->border.right == 19 && t->border.bottom == 45);
-	CHECK(t->frame.slice.left == 64 && t->frame.slice.bottom == 84);
+	CHECK(t->border.left == 20 && t->border.top == 42 &&
+		t->border.right == 20 && t->border.bottom == 24);
+	CHECK(t->frame.slice.left == 32 && t->frame.slice.bottom == 36);
 	CHECK(t->frame.focused && t->frame.unfocused &&
 		t->frame.focused != t->frame.unfocused);
-	CHECK(t->min_width == 260 && t->min_height == 150);
-	CHECK(t->click_through == 25);
-	CHECK(t->titlebar.left == 44 && t->titlebar.right == 110 &&
-		t->titlebar.top == 45 && t->titlebar.height == 25);
+	CHECK(t->min_width == 160 && t->min_height == 60);
+	CHECK(t->click_through == 45);
+	CHECK(t->titlebar.left == 20 && t->titlebar.right == 20 &&
+		t->titlebar.top == 14 && t->titlebar.height == 28);
 	CHECK(!t->titlebar.fit_title && !t->titlebar.picture.focused);
-	CHECK(t->title.left == 58 && t->title.right == 120 &&
-		t->title.middle == 55 && t->title.align == THEME_ALIGN_LEFT);
-	CHECK(strstr(t->title.font, "P052") != NULL);
-	CHECK(t->title.focused.r > 0.94 && t->title.focused.r < 0.96);
-	CHECK(t->buttons[THEME_BUTTON_CLOSE].shown && !t->buttons[THEME_BUTTON_CLOSE].from_right && t->buttons[THEME_BUTTON_CLOSE].x == 19 &&
-		t->buttons[THEME_BUTTON_CLOSE].y == 43 && t->buttons[THEME_BUTTON_CLOSE].width == 20 && t->buttons[THEME_BUTTON_CLOSE].height == 20);
+	CHECK(t->title.left == 48 && t->title.right == 32 &&
+		t->title.middle == 28 && t->title.align == THEME_ALIGN_LEFT);
+	CHECK(strstr(t->title.font, "Noto Sans") != NULL);
+	CHECK(t->title.focused.r > 0.92 && t->title.focused.r < 0.93);
+	CHECK(t->buttons[THEME_BUTTON_CLOSE].shown && !t->buttons[THEME_BUTTON_CLOSE].from_right && t->buttons[THEME_BUTTON_CLOSE].x == 24 &&
+		t->buttons[THEME_BUTTON_CLOSE].y == 20 && t->buttons[THEME_BUTTON_CLOSE].width == 16 && t->buttons[THEME_BUTTON_CLOSE].height == 16);
 	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
 		CHECK(t->buttons[THEME_BUTTON_CLOSE].image[i] != NULL);
 	}
-	CHECK(t->resize.sides.top == 40 && t->resize.inside.bottom == 9 &&
+	CHECK(t->resize.sides.top == 14 && t->resize.inside.bottom == 4 &&
 		t->resize.corner == 16);
 	theme_destroy(t);
 }
@@ -114,7 +114,7 @@ static void test_missing_pictures(void) {
 			/* No focused frame: the plain built-in frame and layout. */
 			CHECK(t->border.top == 26 && t->buttons[THEME_BUTTON_CLOSE].shown);
 		} else {
-			CHECK(t->border.top == 70);
+			CHECK(t->border.top == 42);
 		}
 		theme_destroy(t);
 	}
@@ -166,7 +166,7 @@ static void test_broken_conf(void) {
 	CHECK(warnings == 7);
 	CHECK(strcmp(t->name, "Broken") == 0);
 	CHECK(t->title.align == THEME_ALIGN_LEFT);
-	CHECK(t->frame.slice.left == 111); /* cut in half: 222 / 2 */
+	CHECK(t->frame.slice.left == 36); /* cut in half: 72 / 2 */
 	CHECK(t->buttons[THEME_BUTTON_CLOSE].shown && t->buttons[THEME_BUTTON_CLOSE].from_right && t->buttons[THEME_BUTTON_CLOSE].x == 5);
 	CHECK(t->buttons[THEME_BUTTON_CLOSE].image[THEME_BUTTON_HOVER] != NULL);
 	CHECK(t->resize.inside.left == THEME_MIN_GRAB);
@@ -249,14 +249,10 @@ static void test_popup(void) {
 
 static void test_search(void) {
 	char parent[512];
-	snprintf(parent, sizeof(parent), "%s/..", reliquary);
+	snprintf(parent, sizeof(parent), "%s/..", smoke);
 	const char *dirs[] = {"/nonexistent", parent, NULL};
 	warnings = 0;
-	struct theme *t = theme_load("reliquary", dirs, count_warn, NULL);
-	CHECK(warnings == 0 && strcmp(t->name, "Reliquary") == 0);
-	theme_destroy(t);
-	/* The default theme sits next to it and must load cleanly too. */
-	t = theme_load("smoke", dirs, count_warn, NULL);
+	struct theme *t = theme_load("smoke", dirs, count_warn, NULL);
 	CHECK(warnings == 0 && strcmp(t->name, "Smoke") == 0);
 	theme_destroy(t);
 	t = theme_load("no-such-theme", dirs, count_warn, NULL);
@@ -317,17 +313,17 @@ static void test_buttons(void) {
 
 int main(int argc, char *argv[]) {
 	if (argc < 2) {
-		fprintf(stderr, "usage: test_theme RELIQUARY_DIR\n");
+		fprintf(stderr, "usage: test_theme SMOKE_DIR\n");
 		return 2;
 	}
-	reliquary = argv[1];
+	smoke = argv[1];
 	snprintf(tmp, sizeof(tmp), "%s/trinitywm-theme-XXXXXX",
 		getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
 	if (!mkdtemp(tmp)) {
 		perror("mkdtemp");
 		return 2;
 	}
-	test_reliquary();
+	test_smoke();
 	test_missing_pictures();
 	test_broken_picture();
 	test_broken_conf();

@@ -10,7 +10,7 @@
 
 /* ---- The plain built-in theme ----------------------------------------- */
 
-/* The built-in pictures are drawn at double size, like Reliquary's. */
+/* The built-in pictures are drawn at double size, like Smoke's. */
 #define BUILTIN_SCALE 2
 
 static cairo_surface_t *new_canvas(int width, int height, cairo_t **cr) {
