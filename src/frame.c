@@ -2,7 +2,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 #include <drm_fourcc.h>
+#include <pango/pangocairo.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/types/wlr_scene.h>
 #include "frame.h"
@@ -120,6 +122,51 @@ static void draw_nine_slice(cairo_t *cr, cairo_surface_t *image, double scale,
 	}
 }
 
+/* ---- Title text ---------------------------------------------------------- */
+
+/* Draw the title between the theme's Title Left and Right, shortened with
+ * "..." if it doesn't fit. Returns where the text ends, so a titlebar with
+ * Width = "Title" can hug it. With draw false, only measures. */
+static double draw_title(cairo_t *cr, const struct theme *theme,
+		const char *title, int width, bool focused, bool draw) {
+	double left = theme->title.left;
+	double room = width - theme->title.left - theme->title.right;
+	if (room <= 0 || !title || !title[0]) {
+		return left;
+	}
+	PangoLayout *layout = pango_cairo_create_layout(cr);
+	/* Font sizes in points mean the same as on a normal 96 dpi desktop. */
+	pango_cairo_context_set_resolution(pango_layout_get_context(layout), 96);
+	PangoFontDescription *font =
+		pango_font_description_from_string(theme->title.font);
+	pango_layout_set_font_description(layout, font);
+	pango_font_description_free(font);
+	pango_layout_set_text(layout, title, -1);
+	pango_layout_set_single_paragraph_mode(layout, TRUE);
+	pango_layout_set_width(layout, room * PANGO_SCALE);
+	pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+
+	PangoRectangle ink, logical;
+	pango_layout_get_pixel_extents(layout, &ink, &logical);
+	double x = left;
+	if (theme->title.align == THEME_ALIGN_CENTER) {
+		x = left + (room - logical.width) / 2;
+	} else if (theme->title.align == THEME_ALIGN_RIGHT) {
+		x = left + room - logical.width;
+	}
+	if (draw) {
+		const struct theme_colour *c =
+			focused ? &theme->title.focused : &theme->title.unfocused;
+		cairo_set_source_rgba(cr, c->r, c->g, c->b, c->a);
+		/* Middle is where the middle of the text goes. */
+		cairo_move_to(cr, x - logical.x,
+			theme->title.middle - logical.height / 2.0);
+		pango_cairo_show_layout(cr, layout);
+	}
+	g_object_unref(layout);
+	return x + logical.width;
+}
+
 /* ---- The frame ----------------------------------------------------------- */
 
 struct theme_box frame_border(const struct frame *frame) {
@@ -182,9 +229,14 @@ static void redraw(struct frame *frame) {
 		struct wlr_box box = close_box(frame, width);
 		wlr_scene_node_set_position(&frame->close->node, box.x, box.y);
 	}
+	const char *title = frame->view->impl->get_title(frame->view);
+	if (!title) {
+		title = "";
+	}
 	if (frame->drawn && width == frame->drawn_width &&
 			height == frame->drawn_height &&
-			frame->focused == frame->drawn_focused) {
+			frame->focused == frame->drawn_focused &&
+			strcmp(title, frame->drawn_title) == 0) {
 		set_drawn_parts_enabled(frame, true);
 		return;
 	}
@@ -200,15 +252,26 @@ static void redraw(struct frame *frame) {
 	draw_nine_slice(cr, frame->focused ? pic->focused : pic->unfocused,
 		theme->image_scale, pic->slice, 0, 0, width, height);
 
-	/* Optional titlebar pictures, laid over the frame. */
+	/* The titlebar runs from Left to Right, or with Width = "Title" ends
+	 * just past the text (plus the room the picture's end piece gives). */
 	const struct theme_picture *tp = &theme->titlebar.picture;
-	if (tp->focused) {
-		int x = theme->titlebar.left;
-		int w = width - theme->titlebar.left - theme->titlebar.right;
+	int bar_x = theme->titlebar.left;
+	int bar_w = width - theme->titlebar.left - theme->titlebar.right;
+	if (theme->titlebar.fit_title) {
+		double end = draw_title(cr, theme, title, width, frame->focused, false);
+		int fitted = ceil(end + (tp->focused ? tp->slice.right : 6)) - bar_x;
+		if (fitted < bar_w) {
+			bar_w = fitted;
+		}
+	}
+	frame->titlebar_width = bar_w > 0 ? bar_w : 0;
+	/* Optional titlebar pictures, laid over the frame. */
+	if (tp->focused && bar_w > 0) {
 		draw_nine_slice(cr, frame->focused ? tp->focused : tp->unfocused,
-			theme->image_scale, tp->slice, x, theme->titlebar.top, w,
+			theme->image_scale, tp->slice, bar_x, theme->titlebar.top, bar_w,
 			theme->titlebar.height);
 	}
+	draw_title(cr, theme, title, width, frame->focused, true);
 	cairo_destroy(cr);
 
 	struct wlr_buffer *buffer = buffer_from_cairo(surface);
@@ -224,6 +287,8 @@ static void redraw(struct frame *frame) {
 	frame->drawn_width = width;
 	frame->drawn_height = height;
 	frame->drawn_focused = frame->focused;
+	free(frame->drawn_title);
+	frame->drawn_title = strdup(title);
 }
 
 struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
@@ -257,6 +322,7 @@ void frame_destroy(struct frame *frame) {
 	if (frame->drawn) {
 		cairo_surface_destroy(frame->drawn);
 	}
+	free(frame->drawn_title);
 	wlr_scene_node_destroy(&frame->tree->node);
 	free(frame);
 }

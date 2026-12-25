@@ -31,7 +31,9 @@ struct frame {
 	/* What the picture was last drawn for, to redraw only on change. */
 	int drawn_width, drawn_height;
 	bool drawn_focused;
+	char *drawn_title;
 	cairo_surface_t *drawn;           /* kept for hit testing */
+	int titlebar_width;               /* as drawn: may hug the title */
 };
 
 struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,

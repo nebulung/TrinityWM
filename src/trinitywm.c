@@ -153,6 +153,7 @@ struct xdg_view {
 	struct wl_listener request_resize;
 	struct wl_listener request_maximize;
 	struct wl_listener request_fullscreen;
+	struct wl_listener set_title;
 
 	/* What the app asked for through xdg-decoration, if anything. */
 	struct wlr_xdg_toplevel_decoration_v1 *decoration;
@@ -1161,6 +1162,7 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
 	wl_list_remove(&xv->request_resize.link);
 	wl_list_remove(&xv->request_maximize.link);
 	wl_list_remove(&xv->request_fullscreen.link);
+	wl_list_remove(&xv->set_title.link);
 	/* The decoration objects may outlive the window: stop listening. */
 	if (xv->decoration) {
 		wl_list_remove(&xv->decoration_request_mode.link);
@@ -1221,6 +1223,12 @@ static void xdg_toplevel_request_fullscreen(
 	}
 }
 
+static void xdg_toplevel_set_title(struct wl_listener *listener, void *data) {
+	/* The app changed its title: redraw the frame with the new one. */
+	struct xdg_view *xv = wl_container_of(listener, xv, set_title);
+	frame_update(xv->view.frame);
+}
+
 static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	/* This event is raised when wlr_xdg_shell receives a new xdg surface from a
 	 * client, either a toplevel (application window) or popup. */
@@ -1279,6 +1287,8 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	xv->request_fullscreen.notify = xdg_toplevel_request_fullscreen;
 	wl_signal_add(&xdg_toplevel->events.request_fullscreen,
 		&xv->request_fullscreen);
+	xv->set_title.notify = xdg_toplevel_set_title;
+	wl_signal_add(&xdg_toplevel->events.set_title, &xv->set_title);
 }
 
 static void log_conf_warning(void *data, const char *name, int line,

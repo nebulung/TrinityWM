@@ -22,6 +22,7 @@ wayland_server = dependency('wayland-server')
 xkbcommon = dependency('xkbcommon')
 wayland_protocols = dependency('wayland-protocols')
 cairo = dependency('cairo')
+pangocairo = dependency('pangocairo')
 libdrm = dependency('libdrm')
 m = meson.get_compiler('c').find_library('m')
 
@@ -45,7 +46,8 @@ settings_lib = static_library('settings', 'src/settings.c',
 
 executable('trinitywm',
   ['src/trinitywm.c', 'src/frame.c', xdg_shell_header],
-  dependencies: [wlroots, wayland_server, xkbcommon, cairo, libdrm, m],
+  dependencies: [wlroots, wayland_server, xkbcommon, cairo, pangocairo, libdrm,
+    m],
   link_with: [conf_lib, settings_lib, theme_lib],
   install: true,
 )
