@@ -197,13 +197,27 @@ static bool handle_keybinding(struct trinitywm_server *server, xkb_keysym_t sym)
 	 * processing keys, rather than passing them on to the client for its own
 	 * processing.
 	 *
-	 * This function assumes Alt is held down.
+	 * This function assumes Mod (Ctrl+Alt, the nested Mod key) is held down.
+	 * Hard-coded until trinitywm.conf is read (commit 5):
+	 *   Mod+Q close the focused window
+	 *   Mod+N focus and raise the next window
+	 *   Mod+E quit TrinityWM
 	 */
 	switch (sym) {
-	case XKB_KEY_Escape:
+	case XKB_KEY_q:
+	case XKB_KEY_Q:
+		if (!wl_list_empty(&server->toplevels)) {
+			struct trinitywm_toplevel *focused =
+				wl_container_of(server->toplevels.next, focused, link);
+			wlr_xdg_toplevel_send_close(focused->xdg_toplevel);
+		}
+		break;
+	case XKB_KEY_e:
+	case XKB_KEY_E:
 		wl_display_terminate(server->wl_display);
 		break;
-	case XKB_KEY_F1:
+	case XKB_KEY_n:
+	case XKB_KEY_N:
 		/* Cycle to the next toplevel */
 		if (wl_list_length(&server->toplevels) < 2) {
 			break;
@@ -216,19 +230,6 @@ static bool handle_keybinding(struct trinitywm_server *server, xkb_keysym_t sym)
 		return false;
 	}
 	return true;
-}
-
-/* Input log, to find a nested Mod key that Cinnamon passes through.
- * Every key and button press is logged with the modifiers held. */
-static const char *mods_to_str(uint32_t m, char *buf, size_t len) {
-	snprintf(buf, len, "%s%s%s%s%s",
-		(m & WLR_MODIFIER_LOGO) ? "Super+" : "",
-		(m & WLR_MODIFIER_CTRL) ? "Ctrl+" : "",
-		(m & WLR_MODIFIER_ALT) ? "Alt+" : "",
-		(m & WLR_MODIFIER_SHIFT) ? "Shift+" : "",
-		m ? "" : "(none)+");
-	buf[strlen(buf) - 1] = '\0';
-	return buf;
 }
 
 static void keyboard_handle_key(
@@ -249,17 +250,9 @@ static void keyboard_handle_key(
 
 	bool handled = false;
 	uint32_t modifiers = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
-	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-		char mods[64], name[64] = "?";
-		if (nsyms > 0) {
-			xkb_keysym_get_name(syms[0], name, sizeof(name));
-		}
-		wlr_log(WLR_INFO, "input: key %s mods %s", name,
-			mods_to_str(modifiers, mods, sizeof(mods)));
-	}
-	if ((modifiers & WLR_MODIFIER_ALT) &&
+	if ((modifiers & ~WLR_MODIFIER_SHIFT) == (WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT) &&
 			event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-		/* If alt is held down and this button was _pressed_, we attempt to
+		/* If Mod is held down and this key was _pressed_, we attempt to
 		 * process it as a compositor keybinding. */
 		for (int i = 0; i < nsyms; i++) {
 			handled = handle_keybinding(server, syms[i]);
@@ -428,6 +421,16 @@ static void process_cursor_move(struct trinitywm_server *server, uint32_t time) 
 		server->cursor->y - server->grab_y);
 }
 
+static int clamp_size(int size, int min, int max) {
+	if (max > 0 && size > max) {
+		size = max;
+	}
+	if (size < min) {
+		size = min;
+	}
+	return size < 1 ? 1 : size;
+}
+
 static void process_cursor_resize(struct trinitywm_server *server, uint32_t time) {
 	/*
 	 * Resizing the grabbed toplevel can be a little bit complicated, because we
@@ -468,6 +471,22 @@ static void process_cursor_resize(struct trinitywm_server *server, uint32_t time
 		if (new_right <= new_left) {
 			new_right = new_left + 1;
 		}
+	}
+
+	/* Respect the size limits the app has set (0 means no limit). Keep the
+	 * edge that is not being dragged fixed. */
+	struct wlr_xdg_toplevel_state *cur = &toplevel->xdg_toplevel->current;
+	int w = clamp_size(new_right - new_left, cur->min_width, cur->max_width);
+	int h = clamp_size(new_bottom - new_top, cur->min_height, cur->max_height);
+	if (server->resize_edges & WLR_EDGE_LEFT) {
+		new_left = new_right - w;
+	} else {
+		new_right = new_left + w;
+	}
+	if (server->resize_edges & WLR_EDGE_TOP) {
+		new_top = new_bottom - h;
+	} else {
+		new_bottom = new_top + h;
 	}
 
 	struct wlr_box geo_box;
@@ -561,16 +580,6 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 	struct trinitywm_server *server =
 		wl_container_of(listener, server, cursor_button);
 	struct wlr_pointer_button_event *event = data;
-	if (event->state == WLR_BUTTON_PRESSED) {
-		struct wlr_keyboard *kb = wlr_seat_get_keyboard(server->seat);
-		char mods[64];
-		wlr_log(WLR_INFO, "input: button %s mods %s",
-			event->button == BTN_LEFT ? "left" :
-			event->button == BTN_RIGHT ? "right" :
-			event->button == BTN_MIDDLE ? "middle" : "other",
-			mods_to_str(kb ? wlr_keyboard_get_modifiers(kb) : 0,
-				mods, sizeof(mods)));
-	}
 	/* Notify the client with pointer focus that a button press has occurred */
 	wlr_seat_pointer_notify_button(server->seat,
 			event->time_msec, event->button, event->state);
@@ -729,6 +738,14 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	}
 
 	wl_list_remove(&toplevel->link);
+
+	/* Give focus to the window that is now on top, if there is one. */
+	struct trinitywm_server *server = toplevel->server;
+	if (!wl_list_empty(&server->toplevels)) {
+		struct trinitywm_toplevel *next =
+			wl_container_of(server->toplevels.next, next, link);
+		focus_toplevel(next, next->xdg_toplevel->base->surface);
+	}
 }
 
 static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
