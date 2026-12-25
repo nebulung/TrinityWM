@@ -84,6 +84,8 @@ enum trinitywm_cursor_mode {
 
 struct trinitywm_server {
 	struct wl_display *wl_display;
+	const char *config_path; /* -c, or NULL for the usual place */
+	bool reconfigure_pending;
 	struct wlr_backend *backend;
 	struct wlr_renderer *renderer;
 	struct wlr_allocator *allocator;
@@ -275,7 +277,7 @@ static void spawn(const char *command) {
 
 static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 	uint32_t edges);
-static void reconfigure(struct trinitywm_server *server);
+static void idle_reconfigure(void *data);
 static struct wlr_box view_box(struct view *view);
 
 /* Start dragging view with the pointer: move it, or resize it from the
@@ -333,7 +335,13 @@ static void run_actions(struct trinitywm_server *server,
 			}
 			break;
 		case ACTION_RECONFIGURE:
-			reconfigure(server);
+			/* Later, as reloading frees this list. */
+			if (!server->reconfigure_pending) {
+				server->reconfigure_pending = true;
+				wl_event_loop_add_idle(
+					wl_display_get_event_loop(server->wl_display),
+					idle_reconfigure, server);
+			}
 			break;
 		case ACTION_EXIT:
 			wl_display_terminate(server->wl_display);
@@ -1434,8 +1442,13 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	wl_signal_add(&xdg_toplevel->events.set_title, &xv->set_title);
 }
 
+/* Log a mistake in a settings or theme file. data, if not NULL, is an int
+ * that counts them. */
 static void log_conf_warning(void *data, const char *name, int line,
 		const char *msg) {
+	if (data) {
+		(*(int *)data)++;
+	}
 	if (line > 0) {
 		wlr_log(WLR_ERROR, "%s:%d: %s", name, line, msg);
 	} else {
@@ -1445,7 +1458,7 @@ static void log_conf_warning(void *data, const char *name, int line,
 
 /* Load the theme named in the settings: from ~/.config/trinitywm/themes/
  * first, then the themes in this source tree, then the installed ones. */
-static struct theme *load_theme(const char *name) {
+static struct theme *load_theme(const char *name, int *problems) {
 	char user[4096];
 	const char *xdg = getenv("XDG_CONFIG_HOME");
 	const char *home = getenv("HOME");
@@ -1457,20 +1470,16 @@ static struct theme *load_theme(const char *name) {
 	}
 	const char *dirs[] = {user, TRINITYWM_SOURCE_THEMES,
 		TRINITYWM_INSTALLED_THEMES, NULL};
-	struct theme *theme = theme_load(name, dirs, log_conf_warning, NULL);
+	struct theme *theme = theme_load(name, dirs, log_conf_warning, problems);
 	wlr_log(WLR_INFO, "Theme: %s", theme->name);
 	return theme;
-}
-
-/* Reload settings and theme. Built in the next step. */
-static void reconfigure(struct trinitywm_server *server) {
-	wlr_log(WLR_INFO, "Reconfigure isn't built yet");
 }
 
 /* Read the system settings, then the user's on top: path, or
  * ~/.config/trinitywm/trinitywm.conf. The user's file holds only what they
  * change. Missing files mean the built-in defaults. */
-static void load_settings(struct settings *settings, const char *path) {
+static void load_settings(struct settings *settings, const char *path,
+		int *problems) {
 	char buf[4096];
 	if (!path) {
 		const char *xdg = getenv("XDG_CONFIG_HOME");
@@ -1491,23 +1500,60 @@ static void load_settings(struct settings *settings, const char *path) {
 	const char *system[] = {TRINITYWM_SOURCE_CONFIG,
 		TRINITYWM_INSTALLED_CONFIG};
 	for (size_t i = 0; i < 2; i++) {
-		if (conf_add_file(&conf, system[i], log_conf_warning, NULL)) {
+		if (conf_add_file(&conf, system[i], log_conf_warning, problems)) {
 			wlr_log(WLR_INFO, "System settings from %s", system[i]);
 			break;
 		}
 	}
-	if (conf_add_file(&conf, path, log_conf_warning, NULL)) {
+	if (conf_add_file(&conf, path, log_conf_warning, problems)) {
 		wlr_log(WLR_INFO, "Settings from %s", path);
 	} else {
 		wlr_log(WLR_INFO, "No settings at %s", path);
 	}
-	settings_load(settings, &conf, nested, path, log_conf_warning, NULL);
+	settings_load(settings, &conf, nested, path, log_conf_warning, problems);
 	conf_finish(&conf);
 
 	char mods[32];
 	wlr_log(WLR_INFO, "Mod is %s (%s)",
 		settings_mods_str(settings->mod, mods, sizeof(mods)),
 		nested ? "nested: NestedModifier" : "Modifier");
+}
+
+/* Read the settings and theme again. If either file has a mistake, nothing
+ * changes: the old settings and theme stay, and the log says why. */
+static void reconfigure(struct trinitywm_server *server) {
+	wlr_log(WLR_INFO, "Reconfigure");
+	int problems = 0;
+	struct settings settings;
+	load_settings(&settings, server->config_path, &problems);
+	struct theme *theme = load_theme(settings.theme, &problems);
+	if (problems > 0) {
+		wlr_log(WLR_ERROR, "Reconfigure: %d mistake%s, see above; keeping "
+			"the old settings and theme", problems, problems == 1 ? "" : "s");
+		settings_finish(&settings);
+		theme_destroy(theme);
+		return;
+	}
+	settings_finish(&server->settings);
+	server->settings = settings;
+	struct theme *old = server->theme;
+	server->theme = theme;
+	struct view *view;
+	wl_list_for_each(view, &server->views, link) {
+		frame_set_theme(view->frame, theme);
+	}
+	theme_destroy(old);
+}
+
+static void idle_reconfigure(void *data) {
+	struct trinitywm_server *server = data;
+	server->reconfigure_pending = false;
+	reconfigure(server);
+}
+
+static int handle_sighup(int signal, void *data) {
+	reconfigure(data);
+	return 0;
 }
 
 int main(int argc, char *argv[]) {
@@ -1536,8 +1582,9 @@ int main(int argc, char *argv[]) {
 	}
 
 	struct trinitywm_server server = {0};
-	load_settings(&server.settings, config_path);
-	server.theme = load_theme(server.settings.theme);
+	server.config_path = config_path;
+	load_settings(&server.settings, config_path, NULL);
+	server.theme = load_theme(server.settings.theme, NULL);
 	/* The Wayland display is managed by libwayland. It handles accepting
 	 * clients from the Unix socket, manging Wayland globals, and so on. */
 	server.wl_display = wl_display_create();
@@ -1710,7 +1757,11 @@ int main(int argc, char *argv[]) {
 	 * frame events at the refresh rate, and so on. */
 	wlr_log(WLR_INFO, "Running Wayland compositor on WAYLAND_DISPLAY=%s",
 			socket);
+	struct wl_event_source *sighup = wl_event_loop_add_signal(
+		wl_display_get_event_loop(server.wl_display), SIGHUP, handle_sighup,
+		&server);
 	wl_display_run(server.wl_display);
+	wl_event_source_remove(sighup);
 
 	/* Once wl_display_run returns, we destroy all clients then shut down the
 	 * server. */

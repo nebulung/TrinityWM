@@ -341,6 +341,33 @@ static bool image_accepts_input(struct wlr_scene_buffer *buffer,
 	return hit_local(frame, *sx, *sy).part != FRAME_PART_NONE;
 }
 
+/* The Close button's scene node and one buffer per state, sharing the
+ * theme's pictures. */
+static void create_close(struct frame *frame) {
+	const struct theme *theme = frame->theme;
+	if (!theme->close.shown) {
+		return;
+	}
+	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+		frame->close_states[i] = buffer_from_cairo(theme->close.image[i]);
+	}
+	frame->close = wlr_scene_buffer_create(frame->tree, NULL);
+	wlr_scene_node_set_enabled(&frame->close->node, false);
+}
+
+static void destroy_close(struct frame *frame) {
+	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+		if (frame->close_states[i]) {
+			wlr_buffer_drop(frame->close_states[i]);
+			frame->close_states[i] = NULL;
+		}
+	}
+	if (frame->close) {
+		wlr_scene_node_destroy(&frame->close->node);
+		frame->close = NULL;
+	}
+}
+
 struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 		const struct theme *theme) {
 	struct frame *frame = calloc(1, sizeof(*frame));
@@ -353,24 +380,27 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 	frame->image->node.data = frame;
 	frame->image->point_accepts_input = image_accepts_input;
 	wlr_scene_node_set_enabled(&frame->image->node, false);
-	if (theme->close.shown) {
-		/* One buffer per state, sharing the theme's pictures. */
-		for (int i = 0; i < THEME_BUTTON_STATES; i++) {
-			frame->close_states[i] = buffer_from_cairo(theme->close.image[i]);
-		}
-		frame->close = wlr_scene_buffer_create(frame->tree, NULL);
-		wlr_scene_node_set_enabled(&frame->close->node, false);
-	}
+	create_close(frame);
 	view->frame = frame;
 	return frame;
 }
 
+void frame_set_theme(struct frame *frame, const struct theme *theme) {
+	/* Keep the window itself where it is, as the border may change. */
+	struct theme_box old = frame_border(frame);
+	destroy_close(frame);
+	frame->theme = theme;
+	create_close(frame);
+	struct theme_box b = frame_border(frame);
+	wlr_scene_node_set_position(&frame->tree->node,
+		frame->tree->node.x + old.left - b.left,
+		frame->tree->node.y + old.top - b.top);
+	frame->drawn_width = 0; /* force a redraw */
+	frame_update(frame);
+}
+
 void frame_destroy(struct frame *frame) {
-	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
-		if (frame->close_states[i]) {
-			wlr_buffer_drop(frame->close_states[i]);
-		}
-	}
+	destroy_close(frame);
 	if (frame->drawn) {
 		cairo_surface_destroy(frame->drawn);
 	}

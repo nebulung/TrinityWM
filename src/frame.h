@@ -54,6 +54,9 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 	const struct theme *theme);
 void frame_destroy(struct frame *frame);
 
+/* Draw the frame with another theme, such as after a reload. */
+void frame_set_theme(struct frame *frame, const struct theme *theme);
+
 /* The border around the view: the theme's, or zero when undecorated. */
 struct theme_box frame_border(const struct frame *frame);
 
