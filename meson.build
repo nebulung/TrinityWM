@@ -41,6 +41,7 @@ xdg_shell_header = custom_target('xdg-shell-protocol.h',
 conf_lib = static_library('conf', 'src/conf.c')
 theme_lib = static_library('theme', 'src/theme.c',
   dependencies: [cairo, m], link_with: conf_lib)
+parts_lib = static_library('parts', 'src/parts.c', dependencies: cairo)
 settings_lib = static_library('settings', 'src/settings.c',
   dependencies: xkbcommon, link_with: conf_lib)
 
@@ -48,7 +49,7 @@ executable('trinitywm',
   ['src/trinitywm.c', 'src/frame.c', xdg_shell_header],
   dependencies: [wlroots, wayland_server, xkbcommon, cairo, pangocairo, libdrm,
     m],
-  link_with: [conf_lib, settings_lib, theme_lib],
+  link_with: [conf_lib, settings_lib, theme_lib, parts_lib],
   install: true,
 )
 
@@ -59,6 +60,11 @@ test('conf', executable('test_conf', 'tests/test_conf.c', link_with: conf_lib),
 
 test('theme', executable('test_theme', 'tests/test_theme.c',
     dependencies: [cairo], link_with: [theme_lib, conf_lib]),
+  args: [meson.project_source_root() / 'themes/reliquary'],
+)
+
+test('parts', executable('test_parts', 'tests/test_parts.c',
+    dependencies: [cairo], link_with: [parts_lib, theme_lib, conf_lib]),
   args: [meson.project_source_root() / 'themes/reliquary'],
 )
 

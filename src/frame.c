@@ -9,6 +9,7 @@
 #include <wlr/types/wlr_scene.h>
 #include <wlr/util/edges.h>
 #include "frame.h"
+#include "parts.h"
 
 /* ---- A wlroots buffer that shows a Cairo picture -----------------------
  *
@@ -57,70 +58,6 @@ static struct wlr_buffer *buffer_from_cairo(cairo_surface_t *surface) {
 		cairo_image_surface_get_width(surface),
 		cairo_image_surface_get_height(surface));
 	return &buffer->base;
-}
-
-/* ---- Nine-slice drawing -------------------------------------------------
- *
- * The picture is cut into nine pieces at slice (logical pixels, so times
- * scale in the picture's own pixels). Corners are drawn at their own size;
- * the four edges stretch one way and the middle both ways. */
-
-static void draw_piece(cairo_t *cr, cairo_surface_t *image,
-		double sx, double sy, double sw, double sh,
-		double dx, double dy, double dw, double dh) {
-	if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) {
-		return;
-	}
-	/* Drawing from a sub-surface with EXTEND_PAD keeps the stretched pixels
-	 * from bleeding in from the neighbouring piece. */
-	cairo_surface_t *piece = cairo_surface_create_for_rectangle(image,
-		sx, sy, sw, sh);
-	cairo_save(cr);
-	cairo_rectangle(cr, dx, dy, dw, dh);
-	cairo_clip(cr);
-	cairo_translate(cr, dx, dy);
-	cairo_scale(cr, dw / sw, dh / sh);
-	cairo_set_source_surface(cr, piece, 0, 0);
-	cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
-	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
-	cairo_paint(cr);
-	cairo_restore(cr);
-	cairo_surface_destroy(piece);
-}
-
-static void draw_nine_slice(cairo_t *cr, cairo_surface_t *image, double scale,
-		struct theme_box slice, double x, double y, double w, double h) {
-	double iw = cairo_image_surface_get_width(image);
-	double ih = cairo_image_surface_get_height(image);
-	/* Logical sizes of the left/right and top/bottom pieces. If the area is
-	 * smaller than the corners, shrink them evenly rather than overlap. */
-	double l = slice.left, r = slice.right, t = slice.top, b = slice.bottom;
-	if (l + r > w && l + r > 0) {
-		double k = w / (l + r);
-		l *= k;
-		r *= k;
-	}
-	if (t + b > h && t + b > 0) {
-		double k = h / (t + b);
-		t *= k;
-		b *= k;
-	}
-	double sxs[3] = {0, slice.left * scale, iw - slice.right * scale};
-	double sws[3] = {slice.left * scale, iw - (slice.left + slice.right) * scale,
-		slice.right * scale};
-	double sys[3] = {0, slice.top * scale, ih - slice.bottom * scale};
-	double shs[3] = {slice.top * scale, ih - (slice.top + slice.bottom) * scale,
-		slice.bottom * scale};
-	double dxs[3] = {x, x + l, x + w - r};
-	double dws[3] = {l, w - l - r, r};
-	double dys[3] = {y, y + t, y + h - b};
-	double dhs[3] = {t, h - t - b, b};
-	for (int row = 0; row < 3; row++) {
-		for (int col = 0; col < 3; col++) {
-			draw_piece(cr, image, sxs[col], sys[row], sws[col], shs[row],
-				dxs[col], dys[row], dws[col], dhs[row]);
-		}
-	}
 }
 
 /* ---- Title text ---------------------------------------------------------- */
@@ -249,9 +186,14 @@ static void redraw(struct frame *frame) {
 	cairo_t *cr = cairo_create(surface);
 	cairo_scale(cr, s, s);
 
+	/* The look is a list of parts: the frame picture's nine, then the
+	 * titlebar picture's nine laid over it. */
+	struct part parts[18];
+	size_t n = 0;
 	const struct theme_picture *pic = &theme->frame;
-	draw_nine_slice(cr, frame->focused ? pic->focused : pic->unfocused,
-		theme->image_scale, pic->slice, 0, 0, width, height);
+	n += parts_nine_slice(parts + n,
+		frame->focused ? pic->focused : pic->unfocused, theme->image_scale,
+		pic->slice, 0, 0, width, height);
 
 	/* The titlebar runs from Left to Right, or with Width = "Title" ends
 	 * just past the text (plus the room the picture's end piece gives). */
@@ -268,10 +210,12 @@ static void redraw(struct frame *frame) {
 	frame->titlebar_width = bar_w > 0 ? bar_w : 0;
 	/* Optional titlebar pictures, laid over the frame. */
 	if (tp->focused && bar_w > 0) {
-		draw_nine_slice(cr, frame->focused ? tp->focused : tp->unfocused,
-			theme->image_scale, tp->slice, bar_x, theme->titlebar.top, bar_w,
+		n += parts_nine_slice(parts + n,
+			frame->focused ? tp->focused : tp->unfocused, theme->image_scale,
+			tp->slice, bar_x, theme->titlebar.top, bar_w,
 			theme->titlebar.height);
 	}
+	parts_draw(cr, parts, n, theme->image_scale);
 	draw_title(cr, theme, title, width, frame->focused, true);
 	cairo_destroy(cr);
 
