@@ -61,6 +61,7 @@
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
+#include <wlr/xcursor.h>
 #include <xkbcommon/xkbcommon.h>
 #include "conf.h"
 #include "frame.h"
@@ -632,13 +633,22 @@ static void process_cursor_motion(struct trinitywm_server *server, uint32_t time
 	double sx, sy;
 	struct wlr_seat *seat = server->seat;
 	struct wlr_surface *surface = NULL;
-	view_at(server, server->cursor->x, server->cursor->y, NULL,
-		&surface, &sx, &sy);
+	struct view *view = view_at(server, server->cursor->x, server->cursor->y,
+		NULL, &surface, &sx, &sy);
 	if (!surface) {
-		/* Over the desktop or a frame: show the default cursor image. This is
-		 * what makes the cursor image appear when you move it around the
-		 * screen, not over any app. */
-		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+		/* Over the desktop or a frame: show the default cursor image, or
+		 * arrows over a frame's resize zone. This is what makes the cursor
+		 * image appear when you move it around the screen, not over any
+		 * app. */
+		const char *image = "default";
+		if (view) {
+			struct frame_hit hit = frame_hit_at(view->frame,
+				server->cursor->x, server->cursor->y);
+			if (hit.part == FRAME_PART_RESIZE) {
+				image = wlr_xcursor_get_resize_name(hit.edges);
+			}
+		}
+		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, image);
 	}
 	if (surface) {
 		/*
@@ -726,6 +736,30 @@ static bool start_binding_grab(struct trinitywm_server *server,
 	return true;
 }
 
+/* A press on a window's frame: focus it, and with the left button, move it
+ * from the titlebar or solid artwork, or resize it from a resize zone.
+ * Returns true if the frame took the click. */
+static bool press_frame(struct trinitywm_server *server,
+		struct wlr_pointer_button_event *event, struct view *view) {
+	struct frame_hit hit = frame_hit_at(view->frame,
+		server->cursor->x, server->cursor->y);
+	if (hit.part == FRAME_PART_NONE) {
+		return false;
+	}
+	focus_view(view);
+	if (event->button != BTN_LEFT) {
+		return true;
+	}
+	if (hit.part == FRAME_PART_MOVE) {
+		start_grab(view, TINYWL_CURSOR_MOVE, 0);
+		server->grab_button = event->button;
+	} else if (hit.part == FRAME_PART_RESIZE) {
+		start_grab(view, TINYWL_CURSOR_RESIZE, hit.edges);
+		server->grab_button = event->button;
+	}
+	return true;
+}
+
 static void server_cursor_button(struct wl_listener *listener, void *data) {
 	/* This event is forwarded by the cursor when a pointer emits a button
 	 * event. */
@@ -748,6 +782,10 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 	}
 	if (event->state == WLR_BUTTON_PRESSED &&
 			start_binding_grab(server, event, view)) {
+		return;
+	}
+	if (event->state == WLR_BUTTON_PRESSED && view && !surface &&
+			press_frame(server, event, view)) {
 		return;
 	}
 

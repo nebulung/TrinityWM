@@ -10,12 +10,26 @@
 #define TRINITYWM_FRAME_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <cairo.h>
 #include "theme.h"
 #include "view.h"
 
 struct wlr_buffer;
 struct wlr_scene_buffer;
+
+/* What a point on the frame does when clicked. */
+enum frame_part {
+	FRAME_PART_NONE,     /* nothing: the click passes through */
+	FRAME_PART_MOVE,     /* the titlebar, or solid artwork */
+	FRAME_PART_RESIZE,   /* a resize zone; see edges */
+	FRAME_PART_CLOSE,    /* the Close button */
+};
+
+struct frame_hit {
+	enum frame_part part;
+	uint32_t edges;      /* enum wlr_edges, for FRAME_PART_RESIZE */
+};
 
 struct frame {
 	struct view *view;
@@ -50,6 +64,11 @@ void frame_set_scale(struct frame *frame, double scale);
 /* Place the view inside the frame and redraw if its size changed. Call it
  * after the view commits a new size. */
 void frame_update(struct frame *frame);
+
+/* What the frame does at x, y in layout coordinates. The rule: the Close
+ * button, resize zones and the titlebar always catch clicks; elsewhere,
+ * artwork fainter than the theme's ClickThrough lets them through. */
+struct frame_hit frame_hit_at(const struct frame *frame, double x, double y);
 
 /* The frame's top left corner, in layout coordinates. */
 void frame_get_position(const struct frame *frame, int *x, int *y);

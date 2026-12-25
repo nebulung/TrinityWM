@@ -7,6 +7,7 @@
 #include <pango/pangocairo.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/types/wlr_scene.h>
+#include <wlr/util/edges.h>
 #include "frame.h"
 
 /* ---- A wlroots buffer that shows a Cairo picture -----------------------
@@ -291,6 +292,111 @@ static void redraw(struct frame *frame) {
 	frame->drawn_title = strdup(title);
 }
 
+/* ---- Hit testing --------------------------------------------------------- */
+
+/* How opaque the drawn frame is at x, y (frame coordinates), in percent. */
+static int opacity_at(const struct frame *frame, double x, double y) {
+	if (!frame->drawn) {
+		return 0;
+	}
+	int px = x * frame->scale, py = y * frame->scale;
+	int w = cairo_image_surface_get_width(frame->drawn);
+	int h = cairo_image_surface_get_height(frame->drawn);
+	if (px < 0 || py < 0 || px >= w || py >= h) {
+		return 0;
+	}
+	const unsigned char *row = cairo_image_surface_get_data(frame->drawn) +
+		py * cairo_image_surface_get_stride(frame->drawn);
+	uint32_t pixel = ((const uint32_t *)row)[px];
+	return (pixel >> 24) * 100 / 255;
+}
+
+/* The resize edges at x, y, or 0. Each side has a straight line (Sides,
+ * measured in from the frame's outer edge) with a zone Outside and Inside
+ * it. Near a corner, within Corner of it, both edges resize. */
+static uint32_t resize_edges_at(const struct frame *frame, double x, double y) {
+	const struct theme *t = frame->theme;
+	double left = t->resize.sides.left;
+	double top = t->resize.sides.top;
+	double right = frame->drawn_width - t->resize.sides.right;
+	double bottom = frame->drawn_height - t->resize.sides.bottom;
+	const struct theme_box *out = &t->resize.outside, *in = &t->resize.inside;
+	if (x < left - out->left || x >= right + out->right ||
+			y < top - out->top || y >= bottom + out->bottom) {
+		return 0;
+	}
+	uint32_t edges = 0;
+	if (x < left + in->left) {
+		edges |= WLR_EDGE_LEFT;
+	} else if (x >= right - in->right) {
+		edges |= WLR_EDGE_RIGHT;
+	}
+	if (y < top + in->top) {
+		edges |= WLR_EDGE_TOP;
+	} else if (y >= bottom - in->bottom) {
+		edges |= WLR_EDGE_BOTTOM;
+	}
+	int corner = t->resize.corner;
+	if (edges == WLR_EDGE_LEFT || edges == WLR_EDGE_RIGHT) {
+		if (y < top + corner) {
+			edges |= WLR_EDGE_TOP;
+		} else if (y >= bottom - corner) {
+			edges |= WLR_EDGE_BOTTOM;
+		}
+	} else if (edges == WLR_EDGE_TOP || edges == WLR_EDGE_BOTTOM) {
+		if (x < left + corner) {
+			edges |= WLR_EDGE_LEFT;
+		} else if (x >= right - corner) {
+			edges |= WLR_EDGE_RIGHT;
+		}
+	}
+	return edges;
+}
+
+static struct frame_hit hit_local(const struct frame *frame, double x, double y) {
+	struct frame_hit hit = {FRAME_PART_NONE, 0};
+	const struct theme *t = frame->theme;
+	if (!frame->decorated || !frame->drawn || x < 0 || y < 0 ||
+			x >= frame->drawn_width || y >= frame->drawn_height) {
+		return hit;
+	}
+	if (frame->close) {
+		struct wlr_box box = close_box(frame, frame->drawn_width);
+		if (wlr_box_contains_point(&box, x, y)) {
+			hit.part = FRAME_PART_CLOSE;
+			return hit;
+		}
+	}
+	hit.edges = resize_edges_at(frame, x, y);
+	if (hit.edges) {
+		hit.part = FRAME_PART_RESIZE;
+		return hit;
+	}
+	struct wlr_box bar = {t->titlebar.left, t->titlebar.top,
+		frame->titlebar_width, t->titlebar.height};
+	if (wlr_box_contains_point(&bar, x, y)) {
+		hit.part = FRAME_PART_MOVE;
+		return hit;
+	}
+	int opacity = opacity_at(frame, x, y);
+	if (opacity > 0 && opacity >= t->click_through) {
+		hit.part = FRAME_PART_MOVE;
+	}
+	return hit;
+}
+
+struct frame_hit frame_hit_at(const struct frame *frame, double x, double y) {
+	return hit_local(frame, x - frame->tree->node.x, y - frame->tree->node.y);
+}
+
+/* Asked by the scene graph whether a point on the frame's picture takes
+ * input. Where it doesn't, the pointer reaches whatever is below. */
+static bool image_accepts_input(struct wlr_scene_buffer *buffer,
+		double *sx, double *sy) {
+	const struct frame *frame = buffer->node.data;
+	return hit_local(frame, *sx, *sy).part != FRAME_PART_NONE;
+}
+
 struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 		const struct theme *theme) {
 	struct frame *frame = calloc(1, sizeof(*frame));
@@ -300,6 +406,8 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 	frame->tree = wlr_scene_tree_create(parent);
 	frame->tree->node.data = frame;
 	frame->image = wlr_scene_buffer_create(frame->tree, NULL);
+	frame->image->node.data = frame;
+	frame->image->point_accepts_input = image_accepts_input;
 	wlr_scene_node_set_enabled(&frame->image->node, false);
 	if (theme->close.shown) {
 		/* One buffer per state, sharing the theme's pictures. */
