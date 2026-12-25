@@ -25,15 +25,22 @@ xdg_shell_header = custom_target('xdg-shell-protocol.h',
 )
 
 conf_lib = static_library('conf', 'src/conf.c')
+settings_lib = static_library('settings', 'src/settings.c',
+  dependencies: xkbcommon, link_with: conf_lib)
 
 executable('trinitywm',
   ['src/trinitywm.c', xdg_shell_header],
   dependencies: [wlroots, wayland_server, xkbcommon],
-  link_with: conf_lib,
+  link_with: [conf_lib, settings_lib],
   install: true,
 )
 
 test('conf', executable('test_conf', 'tests/test_conf.c', link_with: conf_lib),
   args: [meson.project_source_root() / 'config/trinitywm.conf',
          meson.project_source_root() / 'themes/reliquary/theme.conf'],
+)
+
+test('settings', executable('test_settings', 'tests/test_settings.c',
+    dependencies: xkbcommon, link_with: [settings_lib, conf_lib]),
+  args: [meson.project_source_root() / 'config/trinitywm.conf'],
 )

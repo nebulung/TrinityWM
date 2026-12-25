@@ -28,6 +28,7 @@
 #define _POSIX_C_SOURCE 200112L
 #include <assert.h>
 #include <getopt.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -35,6 +36,7 @@
 #include <linux/input-event-codes.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/render/allocator.h>
@@ -54,6 +56,14 @@
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
+#include "conf.h"
+#include "settings.h"
+
+_Static_assert(SETTINGS_MOD_SHIFT == WLR_MODIFIER_SHIFT &&
+	SETTINGS_MOD_CTRL == WLR_MODIFIER_CTRL &&
+	SETTINGS_MOD_ALT == WLR_MODIFIER_ALT &&
+	SETTINGS_MOD_SUPER == WLR_MODIFIER_LOGO,
+	"settings.h modifier values must match wlroots");
 
 /* For brevity's sake, struct members are annotated where they are used. */
 enum trinitywm_cursor_mode {
@@ -92,6 +102,11 @@ struct trinitywm_server {
 	double grab_x, grab_y;
 	struct wlr_box grab_geobox;
 	uint32_t resize_edges;
+	/* The button of a Mod+drag grab, which the client never saw pressed;
+	 * 0 for a move or resize the client asked for. */
+	uint32_t grab_button;
+
+	struct settings settings;
 
 	struct wlr_output_layout *output_layout;
 	struct wl_list outputs;
@@ -191,45 +206,81 @@ static void keyboard_handle_modifiers(
 		&keyboard->wlr_keyboard->modifiers);
 }
 
-static bool handle_keybinding(struct trinitywm_server *server, xkb_keysym_t sym) {
-	/*
-	 * Here we handle compositor keybindings. This is when the compositor is
-	 * processing keys, rather than passing them on to the client for its own
-	 * processing.
-	 *
-	 * This function assumes Mod (Ctrl+Alt, the nested Mod key) is held down.
-	 * Hard-coded until trinitywm.conf is read (commit 5):
-	 *   Mod+Q close the focused window
-	 *   Mod+N focus and raise the next window
-	 *   Mod+E quit TrinityWM
-	 */
-	switch (sym) {
-	case XKB_KEY_q:
-	case XKB_KEY_Q:
+/* Run a shell command, detached: the child forks again and exits, so the
+ * command is adopted by init and never left as a zombie. */
+static void spawn(const char *command) {
+	pid_t pid = fork();
+	if (pid < 0) {
+		wlr_log_errno(WLR_ERROR, "fork failed");
+		return;
+	}
+	if (pid == 0) {
+		setsid();
+		sigset_t set;
+		sigemptyset(&set);
+		sigprocmask(SIG_SETMASK, &set, NULL);
+		if (fork() == 0) {
+			execl("/bin/sh", "/bin/sh", "-c", command, (void *)NULL);
+			_exit(127);
+		}
+		_exit(0);
+	}
+	waitpid(pid, NULL, 0);
+}
+
+static void run_action(struct trinitywm_server *server,
+		const struct key_binding *binding) {
+	switch (binding->action) {
+	case ACTION_TERMINAL:
+		spawn(server->settings.terminal);
+		break;
+	case ACTION_EXEC:
+		spawn(binding->command);
+		break;
+	case ACTION_CLOSE:
+		/* The focused window is always at the front of the list. */
 		if (!wl_list_empty(&server->toplevels)) {
 			struct trinitywm_toplevel *focused =
 				wl_container_of(server->toplevels.next, focused, link);
 			wlr_xdg_toplevel_send_close(focused->xdg_toplevel);
 		}
 		break;
-	case XKB_KEY_e:
-	case XKB_KEY_E:
+	case ACTION_QUIT:
 		wl_display_terminate(server->wl_display);
 		break;
-	case XKB_KEY_n:
-	case XKB_KEY_N:
-		/* Cycle to the next toplevel */
-		if (wl_list_length(&server->toplevels) < 2) {
-			break;
-		}
-		struct trinitywm_toplevel *next_toplevel =
-			wl_container_of(server->toplevels.prev, next_toplevel, link);
-		focus_toplevel(next_toplevel, next_toplevel->xdg_toplevel->base->surface);
-		break;
 	default:
-		return false;
+		break;
 	}
-	return true;
+}
+
+/* The shortcut for this key, looked up by the key's unshifted symbol first,
+ * so Mod+Shift+E matches although Shift turns e into E, then by the symbol
+ * the key produces now. */
+static const struct key_binding *find_key_binding(
+		struct trinitywm_keyboard *keyboard, uint32_t keycode) {
+	struct trinitywm_server *server = keyboard->server;
+	struct xkb_state *state = keyboard->wlr_keyboard->xkb_state;
+	uint32_t mods = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
+	const xkb_keysym_t *syms;
+	int nsyms = xkb_keymap_key_get_syms_by_level(
+		keyboard->wlr_keyboard->keymap, keycode,
+		xkb_state_key_get_layout(state, keycode), 0, &syms);
+	for (int i = 0; i < nsyms; i++) {
+		const struct key_binding *b =
+			settings_find_key(&server->settings, mods, syms[i]);
+		if (b) {
+			return b;
+		}
+	}
+	nsyms = xkb_state_key_get_syms(state, keycode, &syms);
+	for (int i = 0; i < nsyms; i++) {
+		const struct key_binding *b =
+			settings_find_key(&server->settings, mods, syms[i]);
+		if (b) {
+			return b;
+		}
+	}
+	return NULL;
 }
 
 static void keyboard_handle_key(
@@ -243,19 +294,14 @@ static void keyboard_handle_key(
 
 	/* Translate libinput keycode -> xkbcommon */
 	uint32_t keycode = event->keycode + 8;
-	/* Get a list of keysyms based on the keymap for this keyboard */
-	const xkb_keysym_t *syms;
-	int nsyms = xkb_state_key_get_syms(
-			keyboard->wlr_keyboard->xkb_state, keycode, &syms);
-
 	bool handled = false;
-	uint32_t modifiers = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
-	if ((modifiers & ~WLR_MODIFIER_SHIFT) == (WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT) &&
-			event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-		/* If Mod is held down and this key was _pressed_, we attempt to
-		 * process it as a compositor keybinding. */
-		for (int i = 0; i < nsyms; i++) {
-			handled = handle_keybinding(server, syms[i]);
+	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+		/* A pressed key may be one of our shortcuts. */
+		const struct key_binding *binding =
+			find_key_binding(keyboard, keycode);
+		if (binding) {
+			run_action(server, binding);
+			handled = true;
 		}
 	}
 
@@ -411,6 +457,7 @@ static void reset_cursor_mode(struct trinitywm_server *server) {
 	/* Reset the cursor mode to passthrough. */
 	server->cursor_mode = TINYWL_CURSOR_PASSTHROUGH;
 	server->grabbed_toplevel = NULL;
+	server->grab_button = 0;
 }
 
 static void process_cursor_move(struct trinitywm_server *server, uint32_t time) {
@@ -574,19 +621,68 @@ static void server_cursor_motion_absolute(
 	process_cursor_motion(server, event->time_msec);
 }
 
+static void start_grab(struct trinitywm_toplevel *toplevel,
+		enum trinitywm_cursor_mode mode, uint32_t edges);
+
+/* A Mod+drag binding pressed over a window starts moving or resizing it.
+ * Returns true if it did, and the click must not reach the client. */
+static bool start_binding_grab(struct trinitywm_server *server,
+		struct wlr_pointer_button_event *event,
+		struct trinitywm_toplevel *toplevel, struct wlr_surface *surface) {
+	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(server->seat);
+	if (!toplevel || !keyboard || server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
+		return false;
+	}
+	const struct mouse_binding *binding = settings_find_button(&server->settings,
+		wlr_keyboard_get_modifiers(keyboard), event->button);
+	if (!binding) {
+		return false;
+	}
+	focus_toplevel(toplevel, surface);
+	if (binding->action == ACTION_MOVE) {
+		start_grab(toplevel, TINYWL_CURSOR_MOVE, 0);
+	} else {
+		/* Resize from the corner nearest the pointer. */
+		struct wlr_box geo;
+		wlr_xdg_surface_get_geometry(toplevel->xdg_toplevel->base, &geo);
+		double mid_x = toplevel->scene_tree->node.x + geo.x + geo.width / 2.0;
+		double mid_y = toplevel->scene_tree->node.y + geo.y + geo.height / 2.0;
+		uint32_t edges = (server->cursor->x < mid_x ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT) |
+			(server->cursor->y < mid_y ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM);
+		start_grab(toplevel, TINYWL_CURSOR_RESIZE, edges);
+	}
+	server->grab_button = event->button;
+	return true;
+}
+
 static void server_cursor_button(struct wl_listener *listener, void *data) {
 	/* This event is forwarded by the cursor when a pointer emits a button
 	 * event. */
 	struct trinitywm_server *server =
 		wl_container_of(listener, server, cursor_button);
 	struct wlr_pointer_button_event *event = data;
-	/* Notify the client with pointer focus that a button press has occurred */
-	wlr_seat_pointer_notify_button(server->seat,
-			event->time_msec, event->button, event->state);
 	double sx, sy;
 	struct wlr_surface *surface = NULL;
 	struct trinitywm_toplevel *toplevel = desktop_toplevel_at(server,
 			server->cursor->x, server->cursor->y, &surface, &sx, &sy);
+
+	/* During a Mod+drag grab no button reaches the client; releasing the
+	 * grab's button ends it. */
+	if (server->grab_button) {
+		if (event->state == WLR_BUTTON_RELEASED &&
+				event->button == server->grab_button) {
+			reset_cursor_mode(server);
+		}
+		return;
+	}
+	if (event->state == WLR_BUTTON_PRESSED &&
+			start_binding_grab(server, event, toplevel, surface)) {
+		return;
+	}
+
+	/* Notify the client with pointer focus that a button press has occurred */
+	wlr_seat_pointer_notify_button(server->seat,
+			event->time_msec, event->button, event->state);
 	if (event->state == WLR_BUTTON_RELEASED) {
 		/* If you released any buttons, we exit interactive move/resize mode. */
 		reset_cursor_mode(server);
@@ -776,6 +872,12 @@ static void begin_interactive(struct trinitywm_toplevel *toplevel,
 		/* Deny move/resize requests from unfocused clients. */
 		return;
 	}
+	start_grab(toplevel, mode, edges);
+}
+
+static void start_grab(struct trinitywm_toplevel *toplevel,
+		enum trinitywm_cursor_mode mode, uint32_t edges) {
+	struct trinitywm_server *server = toplevel->server;
 	server->grabbed_toplevel = toplevel;
 	server->cursor_mode = mode;
 
@@ -898,27 +1000,71 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 		&toplevel->request_fullscreen);
 }
 
+static void log_conf_warning(void *data, const char *name, int line,
+		const char *msg) {
+	wlr_log(WLR_ERROR, "%s:%d: %s", name, line, msg);
+}
+
+/* Read the settings from path, or from ~/.config/trinitywm/trinitywm.conf.
+ * A missing file means the defaults. */
+static void load_settings(struct settings *settings, const char *path) {
+	char buf[4096];
+	if (!path) {
+		const char *xdg = getenv("XDG_CONFIG_HOME");
+		const char *home = getenv("HOME");
+		if (xdg && xdg[0]) {
+			snprintf(buf, sizeof(buf), "%s/trinitywm/trinitywm.conf", xdg);
+		} else {
+			snprintf(buf, sizeof(buf), "%s/.config/trinitywm/trinitywm.conf",
+				home ? home : "");
+		}
+		path = buf;
+	}
+	/* Nested in another desktop if wlroots will open a window in it. */
+	bool nested = getenv("WAYLAND_DISPLAY") || getenv("DISPLAY");
+
+	struct conf conf;
+	if (conf_parse_file(&conf, path, log_conf_warning, NULL)) {
+		wlr_log(WLR_INFO, "Settings from %s", path);
+	} else {
+		wlr_log(WLR_INFO, "No settings at %s; using the defaults", path);
+	}
+	settings_load(settings, &conf, nested, path, log_conf_warning, NULL);
+	conf_finish(&conf);
+
+	char mods[32];
+	wlr_log(WLR_INFO, "Mod is %s (%s)",
+		settings_mods_str(settings->mod, mods, sizeof(mods)),
+		nested ? "nested: NestedModifier" : "Modifier");
+}
+
 int main(int argc, char *argv[]) {
 	wlr_log_init(getenv("TRINITYWM_DEBUG") ? WLR_DEBUG : WLR_INFO, NULL);
 	char *startup_cmd = NULL;
+	char *config_path = NULL;
+	const char *usage = "Usage: %s [-c settings file] [-s startup command]\n";
 
 	int c;
-	while ((c = getopt(argc, argv, "s:h")) != -1) {
+	while ((c = getopt(argc, argv, "c:s:h")) != -1) {
 		switch (c) {
+		case 'c':
+			config_path = optarg;
+			break;
 		case 's':
 			startup_cmd = optarg;
 			break;
 		default:
-			printf("Usage: %s [-s startup command]\n", argv[0]);
+			printf(usage, argv[0]);
 			return 0;
 		}
 	}
 	if (optind < argc) {
-		printf("Usage: %s [-s startup command]\n", argv[0]);
+		printf(usage, argv[0]);
 		return 0;
 	}
 
 	struct trinitywm_server server = {0};
+	load_settings(&server.settings, config_path);
 	/* The Wayland display is managed by libwayland. It handles accepting
 	 * clients from the Unix socket, manging Wayland globals, and so on. */
 	server.wl_display = wl_display_create();
@@ -1067,9 +1213,7 @@ int main(int argc, char *argv[]) {
 	 * startup command if requested. */
 	setenv("WAYLAND_DISPLAY", socket, true);
 	if (startup_cmd) {
-		if (fork() == 0) {
-			execl("/bin/sh", "/bin/sh", "-c", startup_cmd, (void *)NULL);
-		}
+		spawn(startup_cmd);
 	}
 	/* Run the Wayland event loop. This does not return until you exit the
 	 * compositor. Starting the backend rigged up all of the necessary event
@@ -1086,5 +1230,6 @@ int main(int argc, char *argv[]) {
 	wlr_xcursor_manager_destroy(server.cursor_mgr);
 	wlr_output_layout_destroy(server.output_layout);
 	wl_display_destroy(server.wl_display);
+	settings_finish(&server.settings);
 	return 0;
 }
