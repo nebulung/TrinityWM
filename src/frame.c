@@ -330,12 +330,12 @@ static struct frame_hit hit_local(const struct frame *frame, double x, double y)
 	struct wlr_box bar = {t->titlebar.left, t->titlebar.top,
 		frame->titlebar_width, t->titlebar.height};
 	if (wlr_box_contains_point(&bar, x, y)) {
-		hit.part = FRAME_PART_MOVE;
+		hit.part = FRAME_PART_TITLEBAR;
 		return hit;
 	}
 	int opacity = opacity_at(frame, x, y);
 	if (opacity > 0 && opacity >= t->click_through) {
-		hit.part = FRAME_PART_MOVE;
+		hit.part = FRAME_PART_BORDER;
 	}
 	return hit;
 }

@@ -32,6 +32,7 @@ static const struct {
 	{"Resize",      ACTION_RESIZE,      ARG_NONE,    ACTION_IN_MOUSE},
 	{"Reconfigure", ACTION_RECONFIGURE, ARG_NONE,    IN_ALL},
 	{"Exit",        ACTION_EXIT,        ARG_NONE,    IN_ALL},
+	{"BreakChroot", ACTION_BREAKCHROOT, ARG_NONE,    IN_ALL},
 };
 
 /* Other spellings: PekWM's, and the names TrinityWM used before. */
@@ -56,7 +57,7 @@ static const char *const planned[] = {
 	"SendToLayer", "SendToTopLayer", "SendToBottomLayer",
 	"SendToNormalLayer", "Maximize", "Unmaximize", "ToggleMaximize",
 	"MoveResizeTo", "MoveToCenter", "MoveRelative", "ResizeRelative",
-	"MoveToEdge", "GrowToEdge", "GrowToFill", "ShrinkToEdge", "BreakChroot",
+	"MoveToEdge", "GrowToEdge", "GrowToFill", "ShrinkToEdge",
 	"SessionLogout",
 	/* PekWM */
 	"FillEdge", "MaxFill", "GrowDirection", "SetGeometry", "FindClient",

@@ -297,6 +297,26 @@ static void test_real_file(const char *path, const char *section,
 	conf_finish(&c);
 }
 
+static void test_quoted_names(void) {
+	struct conf c;
+	parse(&c,
+		"Keys {\n"
+		"  \"Mod4 Shift a\" = \"Close\"\n"
+		"  \"Ctrl x\" { b = \"Exit\" }\n"
+		"  \"$Not a var\" = \"v\"\n"
+		"  \"INCLUDE\" = \"just a key\"\n"
+		"  \"a.b\" { c = \"d\" }\n"
+		"  \"\" = \"x\"\n"
+		"}\n");
+	CHECK(warnings == 3); /* $Not unknown, the dot, the empty name */
+	CHECK(eq(conf_get(&c, "Keys", "Mod4 Shift a"), "Close"));
+	CHECK(eq(conf_get(&c, "Keys.Ctrl x", "b"), "Exit"));
+	CHECK(eq(conf_get(&c, "Keys", "$Not a var"), "v"));
+	CHECK(eq(conf_get(&c, "Keys", "INCLUDE"), "just a key"));
+	CHECK(conf_get(&c, "Keys.a.b", "c") == NULL);
+	conf_finish(&c);
+}
+
 int main(int argc, char **argv) {
 	test_basic();
 	test_nested_and_escapes();
@@ -307,6 +327,7 @@ int main(int argc, char **argv) {
 	test_variables();
 	test_templates();
 	test_include_and_layers();
+	test_quoted_names();
 	if (argc == 3) {
 		test_real_file(argv[1], "General", "NestedModifier", "Ctrl+Alt");
 		test_real_file(argv[2], "Buttons.Close", "Size", "20 20");

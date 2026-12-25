@@ -27,6 +27,7 @@ enum action_type {
 	ACTION_RESIZE,      /* drag the nearest corner, from a mouse binding */
 	ACTION_RECONFIGURE, /* reload settings and theme */
 	ACTION_EXIT,
+	ACTION_BREAKCHROOT, /* leave the key chain mode you are in */
 };
 
 /* Where an action list is used. */

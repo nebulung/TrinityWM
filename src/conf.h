@@ -3,7 +3,9 @@
  * rules and themes.
  *
  * Format: Section { Key = "value" }. Sections may nest; a nested section's
- * name is its path joined with dots, such as "Buttons.Close".
+ * name is its path joined with dots, such as "Buttons.Close". A name may be
+ * put in quotes to hold spaces, such as "Mod4 Shift a" = "Close"; a section
+ * name can't hold a dot.
  *
  * Comments: # or // to the end of the line, and slash-star ... star-slash
  * across lines, anywhere outside quotes. Inside quotes, \" \\ and \$ are

@@ -497,23 +497,41 @@ static void parse_line(struct parser *p, const char *s) {
 			warnf(p, "'{' without a section name; rest of line skipped", NULL);
 			return;
 		}
-		if (*s == '"' || *s == '=') {
+		if (*s == '=') {
 			warnf(p, "expected a name; rest of line skipped", NULL);
 			return;
 		}
+		/* A name in quotes may hold spaces, such as "Mod4 Shift a". It is
+		 * taken as written: never a variable, template or keyword. */
+		char qname[MAX_PATH];
+		bool quoted = *s == '"';
 		const char *name = s;
-		while (is_name_char(s)) {
-			s++;
+		size_t name_len;
+		if (quoted) {
+			if (!read_value(p, &s, qname, sizeof(qname))) {
+				warnf(p, "missing closing quote; rest of line skipped", NULL);
+				return;
+			}
+			name = qname;
+			name_len = strlen(qname);
+			if (name_len == 0) {
+				warnf(p, "empty name; rest of line skipped", NULL);
+				return;
+			}
+		} else {
+			while (is_name_char(s)) {
+				s++;
+			}
+			name_len = s - name;
 		}
-		size_t name_len = s - name;
-		if (name[0] == '@') {
+		if (!quoted && name[0] == '@') {
 			if (p->skip_depth == 0) {
 				use_template(p, name + 1, name_len - 1);
 			}
 			continue;
 		}
 		s = skip_space(s);
-		if (name_len == 6 && strncasecmp(name, "Define", 6) == 0 &&
+		if (!quoted && name_len == 6 && strncasecmp(name, "Define", 6) == 0 &&
 				is_name_char(s)) {
 			const char *tname = s;
 			while (is_name_char(s)) {
@@ -531,8 +549,12 @@ static void parse_line(struct parser *p, const char *s) {
 			continue;
 		}
 		if (*s == '{') {
-			if (name[0] == '$') {
+			if (!quoted && name[0] == '$') {
 				warnf(p, "a section name can't start with $; it is ignored",
+					NULL);
+				p->skip_depth++;
+			} else if (memchr(name, '.', name_len)) {
+				warnf(p, "a section name can't hold a dot; it is ignored",
 					NULL);
 				p->skip_depth++;
 			} else {
@@ -559,7 +581,7 @@ static void parse_line(struct parser *p, const char *s) {
 		if (p->skip_depth > 0) {
 			continue;
 		}
-		if (name[0] == '$') {
+		if (!quoted && name[0] == '$') {
 			size_t n = 1;
 			while (n < name_len && is_var_char(name[n])) {
 				n++;
@@ -572,7 +594,8 @@ static void parse_line(struct parser *p, const char *s) {
 			}
 			continue;
 		}
-		if (name_len == 7 && strncasecmp(name, "INCLUDE", 7) == 0) {
+		if (!quoted && name_len == 7 &&
+				strncasecmp(name, "INCLUDE", 7) == 0) {
 			include(p, value);
 			continue;
 		}

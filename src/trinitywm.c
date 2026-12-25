@@ -137,6 +137,34 @@ struct trinitywm_server {
 
 	struct settings settings;
 
+	/* Key chains: the chain being typed (an index into settings.keys, or
+	 * -1), and the keys whose press was used, so the app doesn't see their
+	 * release either. */
+	int chain;
+	struct wl_event_source *chain_timer;
+	uint32_t used_keys[16];
+	size_t nused_keys;
+
+	/* The mouse button held down, for Click, DoubleClick, Drag and Release
+	 * bindings. swallowed: the app never saw the press. */
+	struct {
+		bool active, dragged, swallowed;
+		uint32_t button, mods;
+		enum mouse_context context;
+		struct view *view;
+		double x, y;
+	} press;
+	struct last_click {
+		uint32_t button, time;
+		enum mouse_context context;
+		struct view *view;
+	} last_click;
+	/* What the pointer is over, for Enter and Leave: a window, or the
+	 * desktop when NULL. Unknown until the pointer first moves. */
+	bool hover_known;
+	struct view *hover_view;
+	int scroll_acc; /* wheel steps in 120ths, for Up and Down */
+
 	struct wlr_output_layout *output_layout;
 	struct wl_list outputs;
 	struct wl_listener new_output;
@@ -283,12 +311,33 @@ static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 static void idle_reconfigure(void *data);
 static struct wlr_box view_box(struct view *view);
 
+static void reset_chains(struct trinitywm_server *server, int break_chroots);
+
+/* The resize edges of an edge or corner context, or 0. */
+static uint32_t context_edges(int context) {
+	switch (context) {
+	case MOUSE_TOP:      return WLR_EDGE_TOP;
+	case MOUSE_BOTTOM:   return WLR_EDGE_BOTTOM;
+	case MOUSE_LEFT:     return WLR_EDGE_LEFT;
+	case MOUSE_RIGHT:    return WLR_EDGE_RIGHT;
+	case MOUSE_TLCORNER: return WLR_EDGE_TOP | WLR_EDGE_LEFT;
+	case MOUSE_TRCORNER: return WLR_EDGE_TOP | WLR_EDGE_RIGHT;
+	case MOUSE_BLCORNER: return WLR_EDGE_BOTTOM | WLR_EDGE_LEFT;
+	case MOUSE_BRCORNER: return WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT;
+	}
+	return 0;
+}
+
 /* Start dragging view with the pointer: move it, or resize it from the
- * corner nearest the pointer. */
+ * edge or corner clicked, or else the corner nearest the pointer. */
 static void drag_view(struct trinitywm_server *server, struct view *view,
-		bool resize) {
+		bool resize, int context) {
 	if (!resize) {
 		start_grab(view, TINYWL_CURSOR_MOVE, 0);
+		return;
+	}
+	if (context_edges(context)) {
+		start_grab(view, TINYWL_CURSOR_RESIZE, context_edges(context));
 		return;
 	}
 	struct wlr_box box = view_box(view);
@@ -301,9 +350,10 @@ static void drag_view(struct trinitywm_server *server, struct view *view,
 }
 
 /* Run a list of actions in order. view is the window they act on, or NULL
- * if there is none; actions that need one then do nothing. */
+ * if there is none; actions that need one then do nothing. context is the
+ * mouse context clicked, or -1 for keys and trinitywm-ctl. */
 static void run_actions(struct trinitywm_server *server,
-		const struct action_list *list, struct view *view) {
+		const struct action_list *list, struct view *view, int context) {
 	for (size_t i = 0; i < list->len; i++) {
 		const struct action *a = &list->v[i];
 		switch (a->type) {
@@ -334,8 +384,14 @@ static void run_actions(struct trinitywm_server *server,
 		case ACTION_MOVE:
 		case ACTION_RESIZE:
 			if (view && server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH) {
-				drag_view(server, view, a->type == ACTION_RESIZE);
+				drag_view(server, view, a->type == ACTION_RESIZE, context);
+				if (server->press.active) {
+					server->grab_button = server->press.button;
+				}
 			}
+			break;
+		case ACTION_BREAKCHROOT:
+			reset_chains(server, 1);
 			break;
 		case ACTION_RECONFIGURE:
 			/* Later, as reloading frees this list. */
@@ -353,11 +409,12 @@ static void run_actions(struct trinitywm_server *server,
 	}
 }
 
-/* The shortcut for this key, looked up by the key's unshifted symbol first,
- * so Mod+Shift+E matches although Shift turns e into E, then by the symbol
- * the key produces now. */
-static const struct key_binding *find_key_binding(
-		struct trinitywm_keyboard *keyboard, uint32_t keycode) {
+/* The key for this keycode inside chain (-1: the top), as an index into
+ * settings.keys, or -1. Looked up by the key's unshifted symbol first, so
+ * Mod+Shift+E matches although Shift turns e into E, then by the symbol the
+ * key produces now. */
+static int find_key(struct trinitywm_keyboard *keyboard, uint32_t keycode,
+		int chain) {
 	struct trinitywm_server *server = keyboard->server;
 	struct xkb_state *state = keyboard->wlr_keyboard->xkb_state;
 	uint32_t mods = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
@@ -366,21 +423,143 @@ static const struct key_binding *find_key_binding(
 		keyboard->wlr_keyboard->keymap, keycode,
 		xkb_state_key_get_layout(state, keycode), 0, &syms);
 	for (int i = 0; i < nsyms; i++) {
-		const struct key_binding *b =
-			settings_find_key(&server->settings, mods, syms[i]);
-		if (b) {
-			return b;
+		int k = settings_find_key(&server->settings, chain, mods, syms[i]);
+		if (k >= 0) {
+			return k;
 		}
 	}
 	nsyms = xkb_state_key_get_syms(state, keycode, &syms);
 	for (int i = 0; i < nsyms; i++) {
-		const struct key_binding *b =
-			settings_find_key(&server->settings, mods, syms[i]);
-		if (b) {
-			return b;
+		int k = settings_find_key(&server->settings, chain, mods, syms[i]);
+		if (k >= 0) {
+			return k;
 		}
 	}
-	return NULL;
+	return -1;
+}
+
+static bool is_modifier_key(struct trinitywm_keyboard *keyboard,
+		uint32_t keycode) {
+	const xkb_keysym_t *syms;
+	int nsyms = xkb_state_key_get_syms(keyboard->wlr_keyboard->xkb_state,
+		keycode, &syms);
+	for (int i = 0; i < nsyms; i++) {
+		if ((syms[i] >= XKB_KEY_Shift_L && syms[i] <= XKB_KEY_Hyper_R) ||
+				(syms[i] >= XKB_KEY_ISO_Lock &&
+				 syms[i] <= XKB_KEY_ISO_Last_Group_Lock) ||
+				syms[i] == XKB_KEY_Mode_switch ||
+				syms[i] == XKB_KEY_Num_Lock) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* The keys typed so far in the chain, such as "C-x r". */
+static void chain_text(struct trinitywm_server *server, char *buf,
+		size_t size) {
+	int path[16];
+	int n = 0;
+	for (int k = server->chain; k >= 0 && n < 16;
+			k = server->settings.keys[k].parent) {
+		path[n++] = k;
+	}
+	buf[0] = '\0';
+	size_t len = 0;
+	while (n-- > 0 && len + 1 < size) {
+		char key[64];
+		const struct key_binding *b = &server->settings.keys[path[n]];
+		settings_key_str(b->mods, b->sym, key, sizeof(key));
+		len += snprintf(buf + len, size - len, "%s%s", len ? " " : "", key);
+		if (len >= size) {
+			break;
+		}
+	}
+}
+
+/* Show the keys typed so far. The drawn popup comes next; for now, log. */
+static void chain_popup_update(struct trinitywm_server *server) {
+	if (server->chain < 0) {
+		return;
+	}
+	char text[256];
+	chain_text(server, text, sizeof(text));
+	wlr_log(WLR_DEBUG, "Key chain: %s", text);
+}
+
+static void set_chain(struct trinitywm_server *server, int chain) {
+	server->chain = chain;
+	if (server->chain_timer) {
+		wl_event_source_timer_update(server->chain_timer,
+			chain >= 0 && !server->settings.keys[chain].chroot ?
+			server->settings.chain_timeout : 0);
+	}
+	chain_popup_update(server);
+}
+
+/* Leave the chain being typed: up to the nearest chroot if break_chroots
+ * is 0, past that many chroots if more, or all the way if -1. Adapted from
+ * keyboard_reset_chains() in Openbox's keyboard.c,
+ * Copyright (c) 2003-2007 Dana Jansens, GPL-2.0-or-later. */
+static void reset_chains(struct trinitywm_server *server, int break_chroots) {
+	int p = server->chain;
+	for (; p >= 0; p = server->settings.keys[p].parent) {
+		if (server->settings.keys[p].chroot) {
+			if (break_chroots == 0) {
+				break;
+			}
+			if (break_chroots > 0) {
+				break_chroots--;
+			}
+		}
+	}
+	set_chain(server, p);
+}
+
+static int chain_timeout(void *data) {
+	reset_chains(data, 0);
+	return 0;
+}
+
+/* A key was pressed. Returns true if TrinityWM used it. */
+static bool handle_key_press(struct trinitywm_keyboard *keyboard,
+		uint32_t keycode) {
+	struct trinitywm_server *server = keyboard->server;
+	const struct settings *s = &server->settings;
+	if (server->chain >= 0) {
+		/* The quit key leaves every chain. */
+		uint32_t mods = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard) &
+			SETTINGS_MOD_MASK;
+		const xkb_keysym_t *syms;
+		int nsyms = xkb_state_key_get_syms(keyboard->wlr_keyboard->xkb_state,
+			keycode, &syms);
+		for (int i = 0; i < nsyms; i++) {
+			if (mods == s->chain_quit_mods &&
+					xkb_keysym_to_lower(syms[i]) == s->chain_quit_sym) {
+				reset_chains(server, -1);
+				return true;
+			}
+		}
+	}
+	int k = find_key(keyboard, keycode, server->chain);
+	if (k < 0) {
+		if (server->chain < 0 || is_modifier_key(keyboard, keycode)) {
+			return false;
+		}
+		/* Another key leaves a chain, but not a chroot. Either way the
+		 * app doesn't get it. */
+		if (!s->keys[server->chain].chroot) {
+			reset_chains(server, 0);
+		}
+		return true;
+	}
+	if (s->keys[k].chain) {
+		set_chain(server, k);
+		return true;
+	}
+	reset_chains(server, 0);
+	run_actions(server, &s->keys[k].actions, focused_view(server), -1);
+	return true;
 }
 
 static void keyboard_handle_key(
@@ -394,23 +573,28 @@ static void keyboard_handle_key(
 
 	/* Translate libinput keycode -> xkbcommon */
 	uint32_t keycode = event->keycode + 8;
-	bool handled = false;
 	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-		/* A pressed key may be one of our shortcuts. */
-		const struct key_binding *binding =
-			find_key_binding(keyboard, keycode);
-		if (binding) {
-			run_actions(server, &binding->actions, focused_view(server));
-			handled = true;
+		if (handle_key_press(keyboard, keycode)) {
+			if (server->nused_keys < sizeof(server->used_keys) /
+					sizeof(server->used_keys[0])) {
+				server->used_keys[server->nused_keys++] = keycode;
+			}
+			return;
+		}
+	} else {
+		for (size_t i = 0; i < server->nused_keys; i++) {
+			if (server->used_keys[i] == keycode) {
+				server->used_keys[i] =
+					server->used_keys[--server->nused_keys];
+				return;
+			}
 		}
 	}
 
-	if (!handled) {
-		/* Otherwise, we pass it along to the client. */
-		wlr_seat_set_keyboard(seat, keyboard->wlr_keyboard);
-		wlr_seat_keyboard_notify_key(seat, event->time_msec,
-			event->keycode, event->state);
-	}
+	/* Otherwise, we pass it along to the client. */
+	wlr_seat_set_keyboard(seat, keyboard->wlr_keyboard);
+	wlr_seat_keyboard_notify_key(seat, event->time_msec,
+		event->keycode, event->state);
 }
 
 static void keyboard_handle_destroy(struct wl_listener *listener, void *data) {
@@ -713,6 +897,107 @@ static void update_close_buttons(struct trinitywm_server *server) {
 	}
 }
 
+static uint32_t keyboard_mods(struct trinitywm_server *server) {
+	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(server->seat);
+	return keyboard ? wlr_keyboard_get_modifiers(keyboard) &
+		SETTINGS_MOD_MASK : 0;
+}
+
+/* Run the binding for this event, if there is one. */
+static void fire_mouse(struct trinitywm_server *server,
+		enum mouse_context context, enum mouse_event event, uint32_t mods,
+		uint32_t button, struct view *view) {
+	const struct mouse_binding *b = settings_find_mouse(&server->settings,
+		context, event, mods, button);
+	if (b) {
+		run_actions(server, &b->actions, view, context);
+	}
+}
+
+/* An event of the button held down. */
+static void fire_press(struct trinitywm_server *server, enum mouse_event event) {
+	fire_mouse(server, server->press.context, event, server->press.mods,
+		server->press.button, server->press.view);
+}
+
+/* Enter and Leave, when the pointer moves onto another window or the
+ * desktop. */
+static void update_hover(struct trinitywm_server *server, struct view *view) {
+	if (server->hover_known && server->hover_view == view) {
+		return;
+	}
+	uint32_t mods = keyboard_mods(server);
+	if (server->hover_known) {
+		struct view *old = server->hover_view;
+		fire_mouse(server, old ? MOUSE_FRAME : MOUSE_ROOT, MOUSE_LEAVE, mods,
+			0, old);
+	}
+	server->hover_known = true;
+	server->hover_view = view;
+	fire_mouse(server, view ? MOUSE_FRAME : MOUSE_ROOT, MOUSE_ENTER, mods, 0,
+		view);
+}
+
+/* The mouse context under the pointer, and the window there, if any. */
+static enum mouse_context context_at(struct trinitywm_server *server,
+		struct view **view_out) {
+	double sx, sy;
+	struct wlr_surface *surface;
+	struct view *view = view_at(server, server->cursor->x, server->cursor->y,
+		NULL, &surface, &sx, &sy);
+	*view_out = view;
+	if (!view) {
+		return MOUSE_ROOT;
+	}
+	if (surface) {
+		return MOUSE_CLIENT;
+	}
+	struct frame_hit hit = frame_hit_at(view->frame, server->cursor->x,
+		server->cursor->y);
+	switch (hit.part) {
+	case FRAME_PART_CLOSE:    return MOUSE_CLOSE;
+	case FRAME_PART_TITLEBAR: return MOUSE_TITLEBAR;
+	case FRAME_PART_BORDER:   return MOUSE_BORDER;
+	case FRAME_PART_NONE:     return MOUSE_FRAME;
+	case FRAME_PART_RESIZE:   break;
+	}
+	static const struct { uint32_t edges; enum mouse_context context; } map[] = {
+		{ WLR_EDGE_TOP, MOUSE_TOP }, { WLR_EDGE_BOTTOM, MOUSE_BOTTOM },
+		{ WLR_EDGE_LEFT, MOUSE_LEFT }, { WLR_EDGE_RIGHT, MOUSE_RIGHT },
+		{ WLR_EDGE_TOP | WLR_EDGE_LEFT, MOUSE_TLCORNER },
+		{ WLR_EDGE_TOP | WLR_EDGE_RIGHT, MOUSE_TRCORNER },
+		{ WLR_EDGE_BOTTOM | WLR_EDGE_LEFT, MOUSE_BLCORNER },
+		{ WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT, MOUSE_BRCORNER },
+	};
+	for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+		if (map[i].edges == hit.edges) {
+			return map[i].context;
+		}
+	}
+	return MOUSE_FRAME;
+}
+
+/* Whether TrinityWM keeps this button from the app. Clicks on the frame
+ * always stay with TrinityWM. Inside the app they reach it, as in Openbox,
+ * unless the button is bound in a context Client falls back to, such as
+ * Frame with Mod held. */
+static bool mouse_swallows(const struct settings *s,
+		enum mouse_context context, uint32_t mods, uint32_t button) {
+	if (context != MOUSE_CLIENT) {
+		return true;
+	}
+	for (int c = context; c >= 0; c = settings_mouse_fallback(c)) {
+		for (size_t i = 0; i < s->nbuttons; i++) {
+			const struct mouse_binding *b = &s->buttons[i];
+			if ((int)b->context == c && b->button == button &&
+					b->mods == mods && b->event <= MOUSE_DRAG) {
+				return c != MOUSE_CLIENT;
+			}
+		}
+	}
+	return false;
+}
+
 static void process_cursor_motion(struct trinitywm_server *server, uint32_t time) {
 	/* If the mode is non-passthrough, delegate to those functions. */
 	if (server->cursor_mode == TINYWL_CURSOR_MOVE) {
@@ -722,9 +1007,29 @@ static void process_cursor_motion(struct trinitywm_server *server, uint32_t time
 		process_cursor_resize(server, time);
 		return;
 	}
+	if (server->press.active && !server->press.dragged) {
+		double dx = server->cursor->x - server->press.x;
+		double dy = server->cursor->y - server->press.y;
+		double t = server->settings.drag_threshold;
+		if ((dx != 0 || dy != 0) && dx * dx + dy * dy >= t * t) {
+			server->press.dragged = true;
+			if (server->close_pressed) {
+				frame_set_close_state(server->close_pressed, false, false);
+				server->close_pressed = NULL;
+			}
+			fire_press(server, MOUSE_DRAG);
+			if (server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
+				/* Catch up with the pointer from where it was pressed. */
+				server->grab_x -= dx;
+				server->grab_y -= dy;
+				process_cursor_motion(server, time);
+				return;
+			}
+		}
+	}
 	update_close_buttons(server);
-	if (server->close_pressed) {
-		/* Holding a Close button: apps don't see the pointer. */
+	if (server->press.active && server->press.swallowed) {
+		/* TrinityWM has the button: apps don't see the pointer. */
 		return;
 	}
 
@@ -734,6 +1039,9 @@ static void process_cursor_motion(struct trinitywm_server *server, uint32_t time
 	struct wlr_surface *surface = NULL;
 	struct view *view = view_at(server, server->cursor->x, server->cursor->y,
 		NULL, &surface, &sx, &sy);
+	if (!server->press.active) {
+		update_hover(server, view);
+	}
 	if (!surface) {
 		/* Over the desktop or a frame: show the default cursor image, or
 		 * arrows over a frame's resize zone. This is what makes the cursor
@@ -802,55 +1110,74 @@ static void server_cursor_motion_absolute(
 	process_cursor_motion(server, event->time_msec);
 }
 
-static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
-	uint32_t edges);
 static void update_frame_scales(struct trinitywm_server *server);
 
-/* A Mod+drag binding pressed over a window starts moving or resizing it.
- * Returns true if it did, and the click must not reach the client. */
-static bool start_binding_grab(struct trinitywm_server *server,
-		struct wlr_pointer_button_event *event, struct view *view) {
-	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(server->seat);
-	if (!view || !keyboard || server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
-		return false;
-	}
-	const struct mouse_binding *binding = settings_find_button(&server->settings,
-		wlr_keyboard_get_modifiers(keyboard), event->button);
-	if (!binding) {
-		return false;
-	}
-	focus_view(view);
-	run_actions(server, &binding->actions, view);
-	server->grab_button = event->button;
-	return true;
-}
-
-/* A press on a window's frame: focus it, and with the left button, move it
- * from the titlebar or solid artwork, or resize it from a resize zone.
- * Returns true if the frame took the click. */
-static bool press_frame(struct trinitywm_server *server,
-		struct wlr_pointer_button_event *event, struct view *view) {
-	struct frame_hit hit = frame_hit_at(view->frame,
-		server->cursor->x, server->cursor->y);
-	if (hit.part == FRAME_PART_NONE) {
-		return false;
-	}
-	focus_view(view);
-	if (event->button != BTN_LEFT) {
-		return true;
-	}
-	if (hit.part == FRAME_PART_CLOSE) {
-		/* The window closes only if the button is released over it. */
+static void start_press(struct trinitywm_server *server,
+		struct wlr_pointer_button_event *event) {
+	struct view *view;
+	enum mouse_context context = context_at(server, &view);
+	uint32_t mods = keyboard_mods(server);
+	bool swallowed = mouse_swallows(&server->settings, context, mods,
+		event->button);
+	server->press.active = true;
+	server->press.dragged = false;
+	server->press.swallowed = swallowed;
+	server->press.button = event->button;
+	server->press.mods = mods;
+	server->press.context = context;
+	server->press.view = view;
+	server->press.x = server->cursor->x;
+	server->press.y = server->cursor->y;
+	if (context == MOUSE_CLOSE && event->button == BTN_LEFT) {
+		/* Shown pressed while the pointer stays over it. */
 		server->close_pressed = view->frame;
 		update_close_buttons(server);
-	} else if (hit.part == FRAME_PART_MOVE) {
-		start_grab(view, TINYWL_CURSOR_MOVE, 0);
-		server->grab_button = event->button;
-	} else if (hit.part == FRAME_PART_RESIZE) {
-		start_grab(view, TINYWL_CURSOR_RESIZE, hit.edges);
-		server->grab_button = event->button;
 	}
-	return true;
+	if (!swallowed) {
+		wlr_seat_pointer_notify_button(server->seat, event->time_msec,
+			event->button, event->state);
+	}
+	fire_press(server, MOUSE_PRESS);
+}
+
+/* The held button was let go. A Click is a press and release in the same
+ * place without a drag; two within DoubleClickTime make a DoubleClick. */
+static void end_press(struct trinitywm_server *server,
+		struct wlr_pointer_button_event *event, bool may_click) {
+	fire_press(server, MOUSE_RELEASE);
+	struct view *view;
+	if (may_click && !server->press.dragged &&
+			context_at(server, &view) == server->press.context &&
+			view == server->press.view) {
+		fire_press(server, MOUSE_CLICK);
+		struct last_click *last = &server->last_click;
+		if (last->button == server->press.button &&
+				last->context == server->press.context &&
+				last->view == view && event->time_msec - last->time <=
+				(uint32_t)server->settings.double_click_time) {
+			fire_press(server, MOUSE_DOUBLECLICK);
+			last->button = 0;
+		} else {
+			last->button = server->press.button;
+			last->time = event->time_msec;
+			last->context = server->press.context;
+			last->view = view;
+		}
+	}
+	if (server->close_pressed) {
+		frame_set_close_state(server->close_pressed, false, false);
+		server->close_pressed = NULL;
+		server->close_hover = NULL;
+		update_close_buttons(server);
+	}
+	if (!server->press.swallowed) {
+		wlr_seat_pointer_notify_button(server->seat, event->time_msec,
+			event->button, event->state);
+	}
+	server->press.active = false;
+	if (server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
+		reset_cursor_mode(server);
+	}
 }
 
 static void server_cursor_button(struct wl_listener *listener, void *data) {
@@ -859,55 +1186,26 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 	struct trinitywm_server *server =
 		wl_container_of(listener, server, cursor_button);
 	struct wlr_pointer_button_event *event = data;
-	double sx, sy;
-	struct wlr_surface *surface = NULL;
-	struct view *view = view_at(server, server->cursor->x, server->cursor->y,
-		NULL, &surface, &sx, &sy);
 
-	/* While a Close button is held, releasing the left button over it
-	 * closes the window; anywhere else cancels. No app sees these clicks. */
-	if (server->close_pressed) {
-		if (event->state == WLR_BUTTON_RELEASED && event->button == BTN_LEFT) {
-			struct frame *frame = server->close_pressed;
-			bool over = close_under_cursor(server) == frame;
-			server->close_pressed = NULL;
-			frame_set_close_state(frame, false, false);
-			server->close_hover = NULL;
-			update_close_buttons(server);
-			if (over) {
-				frame->view->impl->close(frame->view);
-			}
-		}
-		return;
-	}
-
-	/* During a grab TrinityWM started, no button reaches the client;
+	/* During a grab a binding started, no button reaches the client;
 	 * releasing the grab's button ends it. */
 	if (server->grab_button) {
 		if (event->state == WLR_BUTTON_RELEASED &&
 				event->button == server->grab_button) {
 			reset_cursor_mode(server);
+			end_press(server, event, false);
 		}
 		return;
 	}
-	if (event->state == WLR_BUTTON_PRESSED &&
-			start_binding_grab(server, event, view)) {
-		return;
-	}
-	if (event->state == WLR_BUTTON_PRESSED && view && !surface &&
-			press_frame(server, event, view)) {
-		return;
-	}
-
-	/* Notify the client with pointer focus that a button press has occurred */
-	wlr_seat_pointer_notify_button(server->seat,
-			event->time_msec, event->button, event->state);
-	if (event->state == WLR_BUTTON_RELEASED) {
-		/* If you released any buttons, we exit interactive move/resize mode. */
-		reset_cursor_mode(server);
-	} else {
-		/* Focus that view if the button was _pressed_ */
-		focus_view(view);
+	if (event->state == WLR_BUTTON_PRESSED && !server->press.active) {
+		start_press(server, event);
+	} else if (event->state == WLR_BUTTON_RELEASED && server->press.active &&
+			event->button == server->press.button) {
+		end_press(server, event, true);
+	} else if (!server->press.active || !server->press.swallowed) {
+		/* Another button while one is held goes where the first went. */
+		wlr_seat_pointer_notify_button(server->seat, event->time_msec,
+			event->button, event->state);
 	}
 }
 
@@ -917,6 +1215,32 @@ static void server_cursor_axis(struct wl_listener *listener, void *data) {
 	struct trinitywm_server *server =
 		wl_container_of(listener, server, cursor_axis);
 	struct wlr_pointer_axis_event *event = data;
+	/* A mouse wheel's steps act as the buttons Up and Down. */
+	if (event->orientation == WLR_AXIS_ORIENTATION_VERTICAL &&
+			event->source == WLR_AXIS_SOURCE_WHEEL && event->delta_discrete &&
+			!server->press.active &&
+			server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH) {
+		if ((server->scroll_acc < 0) != (event->delta_discrete < 0)) {
+			server->scroll_acc = 0;
+		}
+		server->scroll_acc += event->delta_discrete;
+		uint32_t button = event->delta_discrete < 0 ?
+			SETTINGS_BUTTON_UP : SETTINGS_BUTTON_DOWN;
+		struct view *view;
+		enum mouse_context context = context_at(server, &view);
+		uint32_t mods = keyboard_mods(server);
+		bool swallowed = mouse_swallows(&server->settings, context, mods,
+			button);
+		while (abs(server->scroll_acc) >= 120) {
+			server->scroll_acc += server->scroll_acc < 0 ? 120 : -120;
+			fire_mouse(server, context, MOUSE_PRESS, mods, button, view);
+			fire_mouse(server, context, MOUSE_RELEASE, mods, button, view);
+			fire_mouse(server, context, MOUSE_CLICK, mods, button, view);
+		}
+		if (swallowed) {
+			return;
+		}
+	}
 	/* Notify the client with pointer focus of the axis event. */
 	wlr_seat_pointer_notify_axis(server->seat,
 			event->time_msec, event->orientation, event->delta,
@@ -1293,6 +1617,17 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	if (server->close_pressed == view->frame) {
 		server->close_pressed = NULL;
 	}
+	if (server->press.view == view) {
+		server->press.view = NULL;
+		server->press.dragged = true; /* no Click on what is gone */
+	}
+	if (server->last_click.view == view) {
+		server->last_click.button = 0;
+	}
+	if (server->hover_view == view) {
+		server->hover_known = false;
+		server->hover_view = NULL;
+	}
 	wl_list_remove(&view->link);
 	wl_list_init(&view->link);
 
@@ -1544,6 +1879,7 @@ static int reconfigure(struct trinitywm_server *server) {
 		theme_destroy(theme);
 		return problems;
 	}
+	reset_chains(server, -1);
 	settings_finish(&server->settings);
 	server->settings = settings;
 	struct theme *old = server->theme;
@@ -1588,7 +1924,7 @@ static void handle_ctl(void *data, const char *request,
 		if (!action_list_parse(&list, arg, ACTION_IN_CTL, err, sizeof(err))) {
 			ctl_printf(reply, "error: %s\n", err);
 		} else {
-			run_actions(server, &list, focused_view(server));
+			run_actions(server, &list, focused_view(server), -1);
 			ctl_printf(reply, "ok\n");
 		}
 		action_list_finish(&list);
@@ -1656,6 +1992,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	struct trinitywm_server server = {0};
+	server.chain = -1;
 	server.config_path = config_path;
 	load_settings(&server.settings, config_path, NULL);
 	server.theme = load_theme(server.settings.theme, NULL);
@@ -1842,7 +2179,12 @@ int main(int argc, char *argv[]) {
 		wl_event_loop_add_signal(loop, SIGTERM, handle_exit_signal, &server),
 		wl_event_loop_add_signal(loop, SIGINT, handle_exit_signal, &server),
 	};
+	server.chain_timer = wl_event_loop_add_timer(loop, chain_timeout, &server);
 	wl_display_run(server.wl_display);
+	reset_chains(&server, -1);
+	if (server.chain_timer) {
+		wl_event_source_remove(server.chain_timer);
+	}
 	for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
 		if (signals[i]) {
 			wl_event_source_remove(signals[i]);

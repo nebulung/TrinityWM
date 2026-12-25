@@ -47,16 +47,31 @@ static void *xrealloc(void *ptr, size_t size) {
 	return ptr;
 }
 
-static const struct { const char *name; uint32_t mod; } mod_names[] = {
-	{ "Super", SETTINGS_MOD_SUPER },
-	{ "Alt", SETTINGS_MOD_ALT },
-	{ "Ctrl", SETTINGS_MOD_CTRL },
-	{ "Shift", SETTINGS_MOD_SHIFT },
+/* The first four are the names printed; the rest are other spellings. Short
+ * names only count in keys written the Openbox way, such as W-S-a, so that
+ * Ctrl+A still means the A key. */
+static const struct {
+	const char *name;
+	uint32_t mod;
+	bool short_name;
+} mod_names[] = {
+	{ "Super", SETTINGS_MOD_SUPER, false },
+	{ "Alt", SETTINGS_MOD_ALT, false },
+	{ "Ctrl", SETTINGS_MOD_CTRL, false },
+	{ "Shift", SETTINGS_MOD_SHIFT, false },
+	{ "Control", SETTINGS_MOD_CTRL, false },
+	{ "Mod4", SETTINGS_MOD_SUPER, false },
+	{ "Mod1", SETTINGS_MOD_ALT, false },
+	{ "W", SETTINGS_MOD_SUPER, true },
+	{ "A", SETTINGS_MOD_ALT, true },
+	{ "C", SETTINGS_MOD_CTRL, true },
+	{ "S", SETTINGS_MOD_SHIFT, true },
 };
 
-static uint32_t mod_from_name(const char *name) {
+static uint32_t mod_from_name(const char *name, bool allow_short) {
 	for (size_t i = 0; i < sizeof(mod_names) / sizeof(mod_names[0]); i++) {
-		if (strcasecmp(name, mod_names[i].name) == 0) {
+		if ((allow_short || !mod_names[i].short_name) &&
+				strcasecmp(name, mod_names[i].name) == 0) {
 			return mod_names[i].mod;
 		}
 	}
@@ -77,14 +92,37 @@ const char *settings_mods_str(uint32_t mods, char *buf, size_t size) {
 	return buf;
 }
 
-/* Split "A+B+C" into parts. Returns the number of parts, or -1 if there are
- * too many or one is empty. */
-static int split_plus(const char *text, char parts[][64], int max) {
+const char *settings_key_str(uint32_t mods, xkb_keysym_t sym, char *buf,
+		size_t size) {
+	char name[64];
+	if (xkb_keysym_get_name(sym, name, sizeof(name)) < 0) {
+		snprintf(name, sizeof(name), "0x%x", (unsigned)sym);
+	}
+	snprintf(buf, size, "%s%s%s%s%s",
+		mods & SETTINGS_MOD_CTRL ? "C-" : "",
+		mods & SETTINGS_MOD_ALT ? "A-" : "",
+		mods & SETTINGS_MOD_SHIFT ? "S-" : "",
+		mods & SETTINGS_MOD_SUPER ? "W-" : "", name);
+	return buf;
+}
+
+/* Split text at sep into parts. With spaces, runs of them count as one.
+ * Returns the number of parts, or -1 if there are too many or one is
+ * empty. */
+static int split(const char *text, char sep, char parts[][64], int max) {
 	int n = 0;
 	const char *p = text;
 	for (;;) {
-		const char *end = strchr(p, '+');
+		if (sep == ' ') {
+			while (*p == ' ') {
+				p++;
+			}
+		}
+		const char *end = strchr(p, sep);
 		size_t len = end ? (size_t)(end - p) : strlen(p);
+		if (sep == ' ' && len == 0 && !end) {
+			return n ? n : -1;
+		}
 		if (len == 0 || len >= 64 || n == max) {
 			return -1;
 		}
@@ -98,13 +136,18 @@ static int split_plus(const char *text, char parts[][64], int max) {
 	}
 }
 
+static char separator(const char *text) {
+	return strchr(text, ' ') ? ' ' : strchr(text, '+') ? '+' : '-';
+}
+
 /* A Modifier setting: modifier names only, at least one. 0 if invalid. */
 static uint32_t parse_modifier(const char *text) {
 	char parts[8][64];
-	int n = split_plus(text, parts, 8);
+	char sep = separator(text);
+	int n = split(text, sep, parts, 8);
 	uint32_t mods = 0;
 	for (int i = 0; i < n; i++) {
-		uint32_t mod = mod_from_name(parts[i]);
+		uint32_t mod = mod_from_name(parts[i], sep != '+');
 		if (!mod) {
 			return 0;
 		}
@@ -113,23 +156,36 @@ static uint32_t parse_modifier(const char *text) {
 	return mods;
 }
 
-/* A shortcut: modifiers (Mod included) and exactly one other part, which
- * the caller turns into a key or button. Returns false after warning. */
-static bool parse_combo(struct loader *l, const char *text, const struct conf_entry *at,
-		uint32_t *mods, char last[64]) {
+/* A key or button with modifiers, written one of three ways:
+ *   Mod+Shift+E    TrinityWM's, in any order
+ *   W-S-e          Openbox's: modifiers first, short names allowed
+ *   Mod4 Shift e   PekWM's
+ * Mod means the Modifier setting in all three. Puts the key or button's
+ * name in last. Returns false after warning. */
+static bool parse_combo(struct loader *l, const char *text,
+		const struct conf_entry *at, uint32_t *mods, char last[64]) {
 	char parts[8][64];
-	int n = split_plus(text, parts, 8);
+	char sep = separator(text);
+	int n = split(text, sep, parts, 8);
 	if (n < 0) {
-		warnf(l, at, "\"%s\" is not a shortcut: join keys with single +", text);
+		warnf(l, at, "\"%s\" is not a key: write it like W-S-a or Mod+Shift+A",
+			text);
 		return false;
 	}
 	*mods = 0;
 	last[0] = '\0';
 	for (int i = 0; i < n; i++) {
 		uint32_t mod = strcasecmp(parts[i], "Mod") == 0 ?
-			l->s->mod : mod_from_name(parts[i]);
+			l->s->mod : mod_from_name(parts[i], sep != '+');
+		if (sep != '+' && i == n - 1) {
+			mod = 0; /* the last part is always the key */
+		}
 		if (mod) {
 			*mods |= mod;
+		} else if (sep != '+' && i < n - 1) {
+			warnf(l, at, "\"%s\" in \"%s\" is not a modifier; use W, A, C, "
+				"S or Mod", parts[i], text);
+			return false;
 		} else if (last[0]) {
 			warnf(l, at, "\"%s\" names two keys, %s and %s; use one",
 				text, last, parts[i]);
@@ -145,87 +201,297 @@ static bool parse_combo(struct loader *l, const char *text, const struct conf_en
 	return true;
 }
 
-static void add_key(struct loader *l, const char *combo, const char *value,
-		const struct conf_entry *at) {
-	uint32_t mods;
+static bool parse_key(struct loader *l, const char *combo,
+		const struct conf_entry *at, uint32_t *mods, xkb_keysym_t *sym) {
 	char keyname[64];
-	if (!parse_combo(l, combo, at, &mods, keyname)) {
-		return;
+	if (!parse_combo(l, combo, at, mods, keyname)) {
+		return false;
 	}
-	xkb_keysym_t sym = xkb_keysym_from_name(keyname,
-		XKB_KEYSYM_CASE_INSENSITIVE);
-	if (sym == XKB_KEY_NoSymbol) {
+	*sym = xkb_keysym_from_name(keyname, XKB_KEYSYM_CASE_INSENSITIVE);
+	if (*sym == XKB_KEY_NoSymbol) {
 		warnf(l, at, "unknown key \"%s\" in \"%s\"", keyname, combo);
-		return;
+		return false;
 	}
-	sym = xkb_keysym_to_lower(sym);
+	*sym = xkb_keysym_to_lower(*sym);
+	return true;
+}
 
-	struct action_list actions;
-	char err[200];
-	if (!action_list_parse(&actions, value, ACTION_IN_KEY, err, sizeof(err))) {
-		warnf(l, at, "%s: %s; skipped", combo, err);
-		return;
-	}
-
-	struct settings *s = l->s;
-	struct key_binding *b = NULL;
+static int find_child(const struct settings *s, int parent, uint32_t mods,
+		xkb_keysym_t sym) {
 	for (size_t i = 0; i < s->nkeys; i++) {
-		if (s->keys[i].mods == mods && s->keys[i].sym == sym) {
-			b = &s->keys[i];
-			action_list_finish(&b->actions);
-			break;
+		if (s->keys[i].parent == parent && s->keys[i].mods == mods &&
+				s->keys[i].sym == sym) {
+			return (int)i;
 		}
 	}
-	if (!b) {
-		s->keys = xrealloc(s->keys, (s->nkeys + 1) * sizeof(*s->keys));
-		b = &s->keys[s->nkeys++];
-	}
-	*b = (struct key_binding){ mods, sym, actions };
+	return -1;
 }
 
-static void add_button(struct loader *l, const char *combo, const char *value,
-		const struct conf_entry *at) {
-	uint32_t mods;
-	char name[64];
-	if (!parse_combo(l, combo, at, &mods, name)) {
-		return;
+/* Drop the keys inside chain, and the keys inside those. */
+static void drop_children(struct settings *s, int chain) {
+	for (size_t i = 0; i < s->nkeys; i++) {
+		if (s->keys[i].parent == chain) {
+			drop_children(s, (int)i);
+			s->keys[i].parent = -2;
+			action_list_finish(&s->keys[i].actions);
+		}
 	}
-	uint32_t button;
-	if (strcasecmp(name, "Left") == 0) {
-		button = BTN_LEFT;
-	} else if (strcasecmp(name, "Middle") == 0) {
-		button = BTN_MIDDLE;
-	} else if (strcasecmp(name, "Right") == 0) {
-		button = BTN_RIGHT;
-	} else {
-		warnf(l, at, "unknown button \"%s\"; use Left, Middle or Right", name);
-		return;
-	}
+}
 
+/* Find or add a key or chain inside parent, emptied of its actions. A key
+ * can't also be a chain: in one file that is a mistake; a later file may
+ * turn one into the other. Returns its index, or -1 after warning. */
+static int put_key(struct loader *l, int parent, const char *combo,
+		bool chain, const struct conf_entry *at) {
+	uint32_t mods;
+	xkb_keysym_t sym;
+	if (!parse_key(l, combo, at, &mods, &sym)) {
+		return -1;
+	}
+	struct settings *s = l->s;
+	const char *file = at ? at->file : NULL;
+	int i = find_child(s, parent, mods, sym);
+	if (i >= 0) {
+		struct key_binding *k = &s->keys[i];
+		if (k->chain != chain) {
+			if (file && k->file == file) {
+				warnf(l, at, "%s is already a %s above; a key can't also be "
+					"a %s, so this is skipped", combo,
+					k->chain ? "chain" : "key", chain ? "chain" : "key");
+				return -1;
+			}
+			drop_children(s, i);
+			k->chain = chain;
+			k->chroot = false;
+		}
+		action_list_finish(&k->actions);
+		k->file = file;
+		return i;
+	}
+	s->keys = xrealloc(s->keys, (s->nkeys + 1) * sizeof(*s->keys));
+	s->keys[s->nkeys] = (struct key_binding){
+		.mods = mods, .sym = sym, .parent = parent, .chain = chain,
+		.file = file,
+	};
+	return (int)s->nkeys++;
+}
+
+static bool parse_bool(const char *text, bool *out) {
+	if (strcasecmp(text, "yes") == 0 || strcasecmp(text, "true") == 0) {
+		*out = true;
+	} else if (strcasecmp(text, "no") == 0 || strcasecmp(text, "false") == 0) {
+		*out = false;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* An entry in Keys, or in a chain such as Keys.C-x. */
+static void load_key(struct loader *l, const struct conf_entry *c) {
+	int parent = -1;
+	for (const char *p = c->section + 4; *p == '.';) {
+		p++;
+		size_t len = strcspn(p, ".");
+		char combo[64];
+		if (len >= sizeof(combo)) {
+			warnf(l, c, "chain key too long; skipped");
+			return;
+		}
+		memcpy(combo, p, len);
+		combo[len] = '\0';
+		parent = put_key(l, parent, combo, true, c);
+		if (parent < 0) {
+			return;
+		}
+		p += len;
+	}
+	if (strcasecmp(c->key, "Chroot") == 0) {
+		bool yes;
+		if (parent < 0) {
+			warnf(l, c, "Chroot goes inside a chain; skipped");
+		} else if (!parse_bool(c->value, &yes)) {
+			warnf(l, c, "Chroot = \"%s\": use yes or no", c->value);
+		} else {
+			l->s->keys[parent].chroot = yes;
+		}
+		return;
+	}
 	struct action_list actions;
 	char err[200];
-	if (!action_list_parse(&actions, value, ACTION_IN_MOUSE, err,
+	if (!action_list_parse(&actions, c->value, ACTION_IN_KEY, err,
 			sizeof(err))) {
-		warnf(l, at, "%s: %s; skipped", combo, err);
+		warnf(l, c, "%s: %s; skipped", c->key, err);
+		return;
+	}
+	int i = put_key(l, parent, c->key, false, c);
+	if (i < 0) {
+		action_list_finish(&actions);
+		return;
+	}
+	l->s->keys[i].actions = actions;
+}
+
+static const char *const context_names[MOUSE_CONTEXTS] = {
+	"Root", "Client", "Frame", "Titlebar", "Border",
+	"Top", "Bottom", "Left", "Right",
+	"TLCorner", "TRCorner", "BLCorner", "BRCorner",
+	"Close", "Maximize", "Iconify", "Shade", "AllDesktops", "Icon",
+};
+
+static const char *const event_names[MOUSE_EVENTS] = {
+	"Press", "Release", "Click", "DoubleClick", "Drag", "Enter", "Leave",
+};
+
+const char *settings_context_name(enum mouse_context context) {
+	return context_names[context];
+}
+
+int settings_mouse_fallback(enum mouse_context context) {
+	switch (context) {
+	case MOUSE_TLCORNER: case MOUSE_TRCORNER:
+		return MOUSE_TOP;
+	case MOUSE_BLCORNER: case MOUSE_BRCORNER:
+		return MOUSE_BOTTOM;
+	case MOUSE_CLOSE: case MOUSE_MAXIMIZE: case MOUSE_ICONIFY:
+	case MOUSE_SHADE: case MOUSE_ALLDESKTOPS: case MOUSE_ICON:
+	case MOUSE_BORDER:
+		return MOUSE_TITLEBAR;
+	case MOUSE_TITLEBAR: case MOUSE_CLIENT:
+	case MOUSE_TOP: case MOUSE_BOTTOM: case MOUSE_LEFT: case MOUSE_RIGHT:
+		return MOUSE_FRAME;
+	default:
+		return -1;
+	}
+}
+
+static int find_name(const char *const *names, int count, const char *name) {
+	for (int i = 0; i < count; i++) {
+		if (strcasecmp(names[i], name) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static const struct { const char *name; uint32_t button; } button_names[] = {
+	{ "Left", BTN_LEFT }, { "Middle", BTN_MIDDLE }, { "Right", BTN_RIGHT },
+	{ "Up", SETTINGS_BUTTON_UP }, { "Down", SETTINGS_BUTTON_DOWN },
+	{ "Back", BTN_SIDE }, { "Forward", BTN_EXTRA },
+};
+
+static void put_mouse(struct settings *s, struct mouse_binding b) {
+	for (size_t i = 0; i < s->nbuttons; i++) {
+		struct mouse_binding *o = &s->buttons[i];
+		if (o->context == b.context && o->event == b.event &&
+				o->mods == b.mods && o->button == b.button) {
+			action_list_finish(&o->actions);
+			*o = b;
+			return;
+		}
+	}
+	s->buttons = xrealloc(s->buttons, (s->nbuttons + 1) * sizeof(*s->buttons));
+	s->buttons[s->nbuttons++] = b;
+}
+
+/* An entry in Mouse.Context.Event. The older form, straight in Mouse, means
+ * Frame and Press. */
+static void load_mouse(struct loader *l, const struct conf_entry *c) {
+	char path[3][64];
+	int n = c->section[5] ? split(c->section + 6, '.', path, 3) : 0;
+	struct mouse_binding b = { MOUSE_FRAME, MOUSE_PRESS, 0, 0, {0} };
+	if (n == 1 || n == 2) {
+		int ctx = find_name(context_names, MOUSE_CONTEXTS, path[0]);
+		if (ctx < 0) {
+			warnf(l, c, "unknown mouse context \"%s\"; use Titlebar, Client, "
+				"Frame, Root, Top, TLCorner, Close and so on", path[0]);
+			return;
+		}
+		if (n == 1) {
+			warnf(l, c, "put %s inside an event in %s, such as %s { Press "
+				"{ ... } }", c->key, path[0], path[0]);
+			return;
+		}
+		int ev = find_name(event_names, MOUSE_EVENTS, path[1]);
+		if (ev < 0) {
+			warnf(l, c, "unknown mouse event \"%s\"; use Press, Release, "
+				"Click, DoubleClick, Drag, Enter or Leave", path[1]);
+			return;
+		}
+		b.context = ctx;
+		b.event = ev;
+	} else if (n != 0) {
+		warnf(l, c, "mouse sections go Mouse { Context { Event { ... } } }");
 		return;
 	}
 
-	struct settings *s = l->s;
-	struct mouse_binding *b = NULL;
-	for (size_t i = 0; i < s->nbuttons; i++) {
-		if (s->buttons[i].mods == mods && s->buttons[i].button == button) {
-			b = &s->buttons[i];
-			action_list_finish(&b->actions);
-			break;
+	if (b.event == MOUSE_ENTER || b.event == MOUSE_LEAVE) {
+		if (b.context != MOUSE_FRAME && b.context != MOUSE_ROOT) {
+			warnf(l, c, "Enter and Leave work in Frame and Root only");
+			return;
+		}
+		if (strcasecmp(c->key, "Any") == 0) {
+			b.mods = SETTINGS_MODS_ANY;
+		} else if (!(b.mods = parse_modifier(c->key))) {
+			warnf(l, c, "%s takes Any or modifiers such as Shift, not \"%s\"",
+				event_names[b.event], c->key);
+			return;
+		}
+	} else {
+		char name[64];
+		if (!parse_combo(l, c->key, c, &b.mods, name)) {
+			return;
+		}
+		for (size_t i = 0; i < sizeof(button_names) / sizeof(button_names[0]);
+				i++) {
+			if (strcasecmp(name, button_names[i].name) == 0) {
+				b.button = button_names[i].button;
+			}
+		}
+		if (!b.button) {
+			warnf(l, c, "unknown button \"%s\"; use Left, Middle, Right, "
+				"Up, Down, Back or Forward", name);
+			return;
 		}
 	}
-	if (!b) {
-		s->buttons = xrealloc(s->buttons,
-			(s->nbuttons + 1) * sizeof(*s->buttons));
-		b = &s->buttons[s->nbuttons++];
+
+	char err[200];
+	if (!action_list_parse(&b.actions, c->value, ACTION_IN_MOUSE, err,
+			sizeof(err))) {
+		warnf(l, c, "%s: %s; skipped", c->key, err);
+		return;
 	}
-	*b = (struct mouse_binding){ mods, button, actions };
+	put_mouse(l->s, b);
 }
+
+/* Built in, so TrinityWM works with no file at all. The shipped
+ * trinitywm.conf repeats them. */
+static const char defaults[] =
+	"Keys {\n"
+	"  Mod+Return  = \"Terminal\"\n"
+	"  Mod+Q       = \"Close\"\n"
+	"  Mod+Shift+E = \"Exit\"\n"
+	"}\n"
+	"Mouse {\n"
+	"  Client {\n"
+	"    Press { Left = \"Focus; Raise\"  Middle = \"Focus; Raise\"\n"
+	"            Right = \"Focus; Raise\" }\n"
+	"  }\n"
+	"  Titlebar {\n"
+	"    Press { Left = \"Focus; Raise\"  Middle = \"Focus; Raise\"\n"
+	"            Right = \"Focus; Raise\" }\n"
+	"    Drag  { Left = \"Move\" }\n"
+	"  }\n"
+	"  Top    { Press { Left = \"Focus; Raise\" } Drag { Left = \"Resize\" } }\n"
+	"  Bottom { Press { Left = \"Focus; Raise\" } Drag { Left = \"Resize\" } }\n"
+	"  Left   { Press { Left = \"Focus; Raise\" } Drag { Left = \"Resize\" } }\n"
+	"  Right  { Press { Left = \"Focus; Raise\" } Drag { Left = \"Resize\" } }\n"
+	"  Close  { Click { Left = \"Close\" } }\n"
+	"  Frame {\n"
+	"    Press { Mod-Left = \"Focus; Raise\"  Mod-Right = \"Focus; Raise\" }\n"
+	"    Drag  { Mod-Left = \"Move\"  Mod-Right = \"Resize\" }\n"
+	"  }\n"
+	"}\n";
 
 /* The last entry for General/key, or NULL. */
 static const struct conf_entry *general(const struct conf *conf,
@@ -253,16 +519,89 @@ static void load_string(struct loader *l, const struct conf *conf,
 	*out = xstrdup(e->value);
 }
 
+/* A time in ms or a size, from 0 to max; never_ok allows "Never" as -1. */
+static void load_number(struct loader *l, const struct conf *conf,
+		const char *key, int max, bool never_ok, int *out) {
+	const struct conf_entry *e = general(conf, key);
+	if (!e) {
+		return;
+	}
+	if (never_ok && strcasecmp(e->value, "Never") == 0) {
+		*out = -1;
+		return;
+	}
+	char *end;
+	long v = strtol(e->value, &end, 10);
+	if (end == e->value || *end || v < 0 || v > max) {
+		warnf(l, e, "%s = \"%s\": use a number from 0 to %d%s; keeping %d",
+			key, e->value, max, never_ok ? " or Never" : "", *out);
+		return;
+	}
+	*out = (int)v;
+}
+
+static bool section_is(const char *section, const char *name) {
+	size_t len = strlen(name);
+	return strncasecmp(section, name, len) == 0 &&
+		(section[len] == '\0' || section[len] == '.');
+}
+
+static const char *const general_keys[] = {
+	"Theme", "Terminal", "Modifier", "NestedModifier", "ChainQuitKey",
+	"ChainTimeout", "ChainPopupDelay", "DoubleClickTime", "DragThreshold",
+};
+
+static void load_entries(struct loader *l, const struct conf *conf) {
+	for (size_t i = 0; i < conf->len; i++) {
+		const struct conf_entry *c = &conf->entries[i];
+		if (strcasecmp(c->section, "General") == 0) {
+			if (find_name(general_keys, sizeof(general_keys) /
+					sizeof(general_keys[0]), c->key) < 0) {
+				warnf(l, c, "unknown setting \"%s\" in General", c->key);
+			}
+		} else if (section_is(c->section, "Keys")) {
+			load_key(l, c);
+		} else if (section_is(c->section, "Mouse")) {
+			load_mouse(l, c);
+		} else {
+			/* Report each unknown section once, at its first setting. */
+			bool seen = false;
+			for (size_t j = 0; j < i && !seen; j++) {
+				seen = strcasecmp(conf->entries[j].section, c->section) == 0;
+			}
+			if (!seen) {
+				warnf(l, c, "unknown section \"%s\"; use General, "
+					"Keys or Mouse", c->section);
+			}
+		}
+	}
+}
+
 void settings_load(struct settings *s, const struct conf *conf, bool nested,
 		const char *name, conf_warn_fn warn, void *data) {
 	*s = (struct settings){
 		.theme = xstrdup("smoke"),
 		.terminal = xstrdup("foot"),
+		.chain_quit_mods = SETTINGS_MOD_CTRL,
+		.chain_quit_sym = XKB_KEY_g,
+		.chain_timeout = 3000,
+		.chain_popup_delay = 1000,
+		.double_click_time = 500,
+		.drag_threshold = 3,
 	};
 	struct loader l = { s, name, warn, data };
 
 	load_string(&l, conf, "Theme", &s->theme);
 	load_string(&l, conf, "Terminal", &s->terminal);
+	load_number(&l, conf, "ChainTimeout", 60000, true, &s->chain_timeout);
+	if (s->chain_timeout < 0) {
+		s->chain_timeout = 0;
+	}
+	load_number(&l, conf, "ChainPopupDelay", 60000, true,
+		&s->chain_popup_delay);
+	load_number(&l, conf, "DoubleClickTime", 5000, false,
+		&s->double_click_time);
+	load_number(&l, conf, "DragThreshold", 100, false, &s->drag_threshold);
 
 	/* Mod must be known before any shortcut is read. */
 	const char *mod_key = nested ? "NestedModifier" : "Modifier";
@@ -280,57 +619,52 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 		}
 	}
 
-	add_key(&l, "Mod+Return", "Terminal", NULL);
-	add_key(&l, "Mod+Q", "Close", NULL);
-	add_key(&l, "Mod+Shift+E", "Exit", NULL);
-	add_button(&l, "Mod+Left", "Move", NULL);
-	add_button(&l, "Mod+Right", "Resize", NULL);
-
-	for (size_t i = 0; i < conf->len; i++) {
-		const struct conf_entry *c = &conf->entries[i];
-		if (strcasecmp(c->section, "General") == 0) {
-			if (strcasecmp(c->key, "Theme") != 0 &&
-					strcasecmp(c->key, "Terminal") != 0 &&
-					strcasecmp(c->key, "Modifier") != 0 &&
-					strcasecmp(c->key, "NestedModifier") != 0) {
-				warnf(&l, c, "unknown setting \"%s\" in General", c->key);
-			}
-		} else if (strcasecmp(c->section, "Keys") == 0) {
-			add_key(&l, c->key, c->value, c);
-		} else if (strcasecmp(c->section, "Mouse") == 0) {
-			add_button(&l, c->key, c->value, c);
-		} else {
-			/* Report each unknown section once, at its first setting. */
-			bool seen = false;
-			for (size_t j = 0; j < i && !seen; j++) {
-				seen = strcasecmp(conf->entries[j].section, c->section) == 0;
-			}
-			if (!seen) {
-				warnf(&l, c, "unknown section \"%s\"; use General, "
-					"Keys or Mouse", c->section);
-			}
+	e = general(conf, "ChainQuitKey");
+	if (e) {
+		uint32_t mods;
+		xkb_keysym_t sym;
+		if (parse_key(&l, e->value, e, &mods, &sym)) {
+			s->chain_quit_mods = mods;
+			s->chain_quit_sym = sym;
 		}
 	}
-}
 
-const struct key_binding *settings_find_key(const struct settings *s,
-		uint32_t mods, xkb_keysym_t sym) {
-	mods &= SETTINGS_MOD_MASK;
-	sym = xkb_keysym_to_lower(sym);
+	struct conf builtin;
+	conf_parse_string(&builtin, defaults, "built-in defaults", warn, data);
+	load_entries(&l, &builtin);
+	conf_finish(&builtin);
+	/* Built-in keys must not count as set in any file. */
 	for (size_t i = 0; i < s->nkeys; i++) {
-		if (s->keys[i].mods == mods && s->keys[i].sym == sym) {
-			return s->keys[i].actions.len == 0 ? NULL : &s->keys[i];
-		}
+		s->keys[i].file = NULL;
 	}
-	return NULL;
+	load_entries(&l, conf);
+	for (size_t i = 0; i < s->nkeys; i++) {
+		s->keys[i].file = NULL;
+	}
 }
 
-const struct mouse_binding *settings_find_button(const struct settings *s,
-		uint32_t mods, uint32_t button) {
+int settings_find_key(const struct settings *s, int chain, uint32_t mods,
+		xkb_keysym_t sym) {
+	int i = find_child(s, chain, mods & SETTINGS_MOD_MASK,
+		xkb_keysym_to_lower(sym));
+	if (i < 0 || (!s->keys[i].chain && s->keys[i].actions.len == 0)) {
+		return -1;
+	}
+	return i;
+}
+
+const struct mouse_binding *settings_find_mouse(const struct settings *s,
+		enum mouse_context context, enum mouse_event event, uint32_t mods,
+		uint32_t button) {
 	mods &= SETTINGS_MOD_MASK;
-	for (size_t i = 0; i < s->nbuttons; i++) {
-		if (s->buttons[i].mods == mods && s->buttons[i].button == button) {
-			return s->buttons[i].actions.len == 0 ? NULL : &s->buttons[i];
+	for (int c = context; c >= 0; c = settings_mouse_fallback(c)) {
+		for (size_t i = 0; i < s->nbuttons; i++) {
+			const struct mouse_binding *b = &s->buttons[i];
+			if ((int)b->context == c && b->event == event &&
+					b->button == button &&
+					(b->mods == mods || b->mods == SETTINGS_MODS_ANY)) {
+				return b->actions.len == 0 ? NULL : b;
+			}
 		}
 	}
 	return NULL;

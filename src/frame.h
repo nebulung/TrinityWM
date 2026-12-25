@@ -21,7 +21,8 @@ struct wlr_scene_buffer;
 /* What a point on the frame does when clicked. */
 enum frame_part {
 	FRAME_PART_NONE,     /* nothing: the click passes through */
-	FRAME_PART_MOVE,     /* the titlebar, or solid artwork */
+	FRAME_PART_TITLEBAR, /* the titlebar */
+	FRAME_PART_BORDER,   /* solid artwork elsewhere */
 	FRAME_PART_RESIZE,   /* a resize zone; see edges */
 	FRAME_PART_CLOSE,    /* the Close button */
 };
