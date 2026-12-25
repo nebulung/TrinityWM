@@ -53,7 +53,7 @@ theme_lib = static_library('theme', 'src/theme.c',
   dependencies: [cairo, m], link_with: conf_lib)
 parts_lib = static_library('parts', 'src/parts.c', dependencies: cairo)
 action_lib = static_library('action', 'src/action.c')
-settings_lib = static_library('settings', ['src/settings.c', 'src/rules.c', 'src/place.c'],
+settings_lib = static_library('settings', ['src/settings.c', 'src/rules.c', 'src/place.c', 'src/snap.c'],
   dependencies: xkbcommon, link_with: [conf_lib, action_lib])
 
 executable('trinitywm',
@@ -91,5 +91,6 @@ test('settings', executable('test_settings', 'tests/test_settings.c',
 )
 
 test('place', executable('test_place', ['tests/test_place.c', 'src/place.c']))
+test('snap', executable('test_snap', ['tests/test_snap.c', 'src/snap.c']))
 test('rules', executable('test_rules', ['tests/test_rules.c', 'src/rules.c', 'src/place.c'],
   link_with: conf_lib))

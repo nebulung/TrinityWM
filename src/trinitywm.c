@@ -136,6 +136,8 @@ struct trinitywm_server {
 	double grab_x, grab_y;
 	struct wlr_box grab_geobox;
 	uint32_t resize_edges;
+	/* The ways a resized window was maximised, on the sides dragged. */
+	unsigned grab_max;
 	/* The button of a Mod+drag grab, which the client never saw pressed;
 	 * 0 for a move or resize the client asked for. */
 	uint32_t grab_button;
@@ -679,6 +681,31 @@ static struct place_box frame_place_box(struct view *view) {
 		view->frame->shaded ? b.top : box.height + b.top + b.bottom };
 }
 
+/* The outer boxes of the other shown windows, for placing or snapping
+ * beside them. The caller frees the list; it is NULL if there are none. */
+static struct place_box *other_frames(struct view *view, size_t *count) {
+	size_t n = 0, cap = 0;
+	struct place_box *others = NULL;
+	struct view *v;
+	wl_list_for_each(v, &view->server->views, link) {
+		if (v->frame == view->frame || !v->mapped ||
+				v->frame->view != v || v->frame->iconified) {
+			continue;
+		}
+		if (n == cap) {
+			cap = cap ? cap * 2 : 16;
+			struct place_box *grown = realloc(others, cap * sizeof(*others));
+			if (!grown) {
+				break;
+			}
+			others = grown;
+		}
+		others[n++] = frame_place_box(v);
+	}
+	*count = n;
+	return others;
+}
+
 static struct wlr_box output_box(struct trinitywm_server *server,
 		struct wlr_output *output) {
 	struct wlr_box area = {0};
@@ -735,23 +762,8 @@ static void place_new_view(struct view *view, const struct rule_props *rp) {
 			(rp->geometry.height.percent ? b.top + b.bottom : 0);
 	}
 
-	size_t n = 0, cap = 0;
-	struct place_box *others = NULL;
-	wl_list_for_each(v, &server->views, link) {
-		if (v == view || !v->mapped || v->frame->view != v ||
-				v->frame->iconified) {
-			continue;
-		}
-		if (n == cap) {
-			cap = cap ? cap * 2 : 16;
-			struct place_box *grown = realloc(others, cap * sizeof(*others));
-			if (!grown) {
-				break;
-			}
-			others = grown;
-		}
-		others[n++] = frame_place_box(v);
-	}
+	size_t n;
+	struct place_box *others = other_frames(view, &n);
 
 	struct place_input in = {
 		.area = { area.x, area.y, area.width, area.height },
@@ -1614,11 +1626,45 @@ static void reset_cursor_mode(struct trinitywm_server *server) {
 	server->grab_button = 0;
 }
 
+static struct snap_box to_snap_box(struct place_box b) {
+	return (struct snap_box){ b.x, b.y, b.width, b.height };
+}
+
+/* What a grabbed window snaps to: the edges of the screen under the
+ * pointer (else its own), and the other windows. Free in->others. */
+static void snap_input(struct view *view, struct snap_input *in) {
+	struct trinitywm_server *server = view->server;
+	struct wlr_box area = output_box(server, wlr_output_layout_output_at(
+		server->output_layout, server->cursor->x, server->cursor->y));
+	if (area.width <= 0 || area.height <= 0) {
+		area = output_area(view);
+	}
+	/* Until panels can reserve space, the usable area is the screen. */
+	in->area = (struct snap_box){ area.x, area.y, area.width, area.height };
+	in->screen = in->area;
+	size_t n;
+	struct place_box *others = other_frames(view, &n);
+	struct snap_box *boxes = n ? calloc(n, sizeof(*boxes)) : NULL;
+	for (size_t i = 0; boxes && i < n; i++) {
+		boxes[i] = to_snap_box(others[i]);
+	}
+	free(others);
+	in->others = boxes;
+	in->nothers = boxes ? n : 0;
+}
+
 static void process_cursor_move(struct trinitywm_server *server, uint32_t time) {
-	/* Move the grabbed view's frame to the new position. */
-	frame_set_position(server->grabbed_view->frame,
-		server->cursor->x - server->grab_x,
-		server->cursor->y - server->grab_y);
+	/* Move the grabbed view's frame to the new position, snapped. */
+	struct view *view = server->grabbed_view;
+	struct snap_box prev = to_snap_box(frame_place_box(view));
+	struct snap_box want = prev;
+	want.x = server->cursor->x - server->grab_x;
+	want.y = server->cursor->y - server->grab_y;
+	struct snap_input in;
+	snap_input(view, &in);
+	snap_move(&in, &server->settings.snap, prev, &want);
+	free((void *)in.others);
+	frame_set_position(view->frame, want.x, want.y);
 }
 
 /* The smallest and largest size this view may be resized to: the app's own
@@ -1707,6 +1753,26 @@ static void process_cursor_resize(struct trinitywm_server *server, uint32_t time
 		}
 	}
 
+	/* Snap the dragged edges, using the frame's outer box. */
+	struct theme_box fb = frame_border(view->frame);
+	unsigned snap_edges =
+		(server->resize_edges & WLR_EDGE_LEFT ? SNAP_LEFT : 0) |
+		(server->resize_edges & WLR_EDGE_RIGHT ? SNAP_RIGHT : 0) |
+		(server->resize_edges & WLR_EDGE_TOP ? SNAP_TOP : 0) |
+		(server->resize_edges & WLR_EDGE_BOTTOM ? SNAP_BOTTOM : 0);
+	struct snap_box want = { new_left - fb.left, new_top - fb.top,
+		new_right - new_left + fb.left + fb.right,
+		new_bottom - new_top + fb.top + fb.bottom };
+	struct snap_input in;
+	snap_input(view, &in);
+	snap_resize(&in, &server->settings.snap, snap_edges,
+		to_snap_box(frame_place_box(view)), &want);
+	free((void *)in.others);
+	new_left = want.x + fb.left;
+	new_top = want.y + fb.top;
+	new_right = want.x + want.width - fb.right;
+	new_bottom = want.y + want.height - fb.bottom;
+
 	/* Respect the size limits. Keep the edge that is not being dragged
 	 * fixed. */
 	int min_w, min_h, max_w, max_h;
@@ -1727,6 +1793,49 @@ static void process_cursor_resize(struct trinitywm_server *server, uint32_t time
 	struct theme_box b = frame_border(view->frame);
 	frame_set_position(view->frame, new_left - b.left, new_top - b.top);
 	view->impl->set_size(view, new_right - new_left, new_bottom - new_top);
+}
+
+/* End a move or resize. A maximised side dragged away stays at its new
+ * size; one dragged back to the screen's edges is maximised again. */
+static void end_grab(struct trinitywm_server *server) {
+	struct view *view = server->grabbed_view;
+	if (server->cursor_mode == TINYWL_CURSOR_RESIZE && view &&
+			server->grab_max) {
+		struct frame *f = view->frame;
+		struct wlr_box area = output_area(view);
+		struct wlr_box box = view_box(view);
+		/* The size it was last asked to be, which it may not be yet. */
+		view->impl->get_target_size(view, &box.width, &box.height);
+		struct theme_box b = frame_border(f);
+		unsigned back = 0;
+		if (server->grab_max & FRAME_MAX_HORIZONTAL) {
+			if (box.x - b.left == area.x && box.x + box.width + b.right ==
+					area.x + area.width) {
+				back |= FRAME_MAX_HORIZONTAL;
+			} else {
+				f->restore.x = box.x;
+				f->restore.width = box.width;
+			}
+		}
+		if (server->grab_max & FRAME_MAX_VERTICAL) {
+			if (box.y - b.top == area.y && box.y + box.height + b.bottom ==
+					area.y + area.height) {
+				back |= FRAME_MAX_VERTICAL;
+			} else {
+				f->restore.y = box.y;
+				f->restore.height = box.height;
+			}
+		}
+		if (back) {
+			f->maximized |= back;
+			view->impl->set_maximized(view,
+				f->maximized & FRAME_MAX_HORIZONTAL,
+				f->maximized & FRAME_MAX_VERTICAL);
+			frame_update_buttons(f);
+		}
+	}
+	server->grab_max = 0;
+	reset_cursor_mode(server);
 }
 
 /* The frame button under the pointer; frame is NULL for none. */
@@ -2084,7 +2193,7 @@ static void end_press(struct trinitywm_server *server,
 		drop_tab(server);
 	}
 	if (server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
-		reset_cursor_mode(server);
+		end_grab(server);
 		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
 	}
 }
@@ -2101,7 +2210,7 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 	if (server->grab_button) {
 		if (event->state == WLR_BUTTON_RELEASED &&
 				event->button == server->grab_button) {
-			reset_cursor_mode(server);
+			end_grab(server);
 			end_press(server, event, false);
 		}
 		return;
@@ -2301,6 +2410,7 @@ static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 	if (f->fullscreen) {
 		return;
 	}
+	server->grab_max = 0;
 	if (mode == TINYWL_CURSOR_MOVE && f->maximized) {
 		/* Moving a maximised window restores it under the pointer: at the
 		 * same place across it, and with its top where it was. */
@@ -2323,10 +2433,19 @@ static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 				return;
 			}
 		}
-		if (f->maximized) {
-			/* Resizing ends maximise, from the size it is now. */
-			f->maximized = 0;
-			view->impl->set_maximized(view, false, false);
+		/* Dragging a maximised side unmaximises that way only;
+		 * end_grab maximises it again if it is dragged back. */
+		unsigned dragged =
+			(edges & (WLR_EDGE_LEFT | WLR_EDGE_RIGHT) ?
+				FRAME_MAX_HORIZONTAL : 0) |
+			(edges & (WLR_EDGE_TOP | WLR_EDGE_BOTTOM) ?
+				FRAME_MAX_VERTICAL : 0);
+		server->grab_max = f->maximized & dragged;
+		if (server->grab_max) {
+			f->maximized &= ~dragged;
+			view->impl->set_maximized(view,
+				f->maximized & FRAME_MAX_HORIZONTAL,
+				f->maximized & FRAME_MAX_VERTICAL);
 			frame_update_buttons(f);
 		}
 	}

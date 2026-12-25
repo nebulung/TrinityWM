@@ -15,6 +15,7 @@
 #include "action.h"
 #include "conf.h"
 #include "place.h"
+#include "snap.h"
 #include "rules.h"
 
 /* The same values as wlroots' WLR_MODIFIER_*; trinitywm.c checks this. */
@@ -96,6 +97,7 @@ struct settings {
 	int drag_threshold;       /* pixels */
 	struct place_list placement; /* where new windows open */
 	enum settings_place_on place_on;
+	struct snap_config snap;  /* EdgeAttract, EdgeResist, WindowAttract, WindowResist */
 };
 
 /* Fill s from conf, which may be empty. nested picks NestedModifier over

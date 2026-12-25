@@ -568,7 +568,8 @@ static bool section_is(const char *section, const char *name) {
 static const char *const general_keys[] = {
 	"Theme", "Terminal", "Modifier", "NestedModifier", "ChainQuitKey",
 	"ChainTimeout", "ChainPopupDelay", "DoubleClickTime", "DragThreshold",
-	"Placement", "PlaceOn",
+	"Placement", "PlaceOn", "EdgeAttract", "EdgeResist", "WindowAttract",
+	"WindowResist",
 };
 
 static void load_entries(struct loader *l, const struct conf *conf) {
@@ -612,6 +613,7 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 		.drag_threshold = 3,
 		.placement = { { PLACE_CENTERED_ON_PARENT, PLACE_SMART }, 2 },
 		.place_on = SETTINGS_PLACE_ON_MOUSE,
+		.snap = { 10, 20, 10, 10 },
 	};
 	struct loader l = { s, name, warn, data };
 
@@ -626,6 +628,10 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 	load_number(&l, conf, "DoubleClickTime", 5000, false,
 		&s->double_click_time);
 	load_number(&l, conf, "DragThreshold", 100, false, &s->drag_threshold);
+	load_number(&l, conf, "EdgeAttract", 500, false, &s->snap.edge_attract);
+	load_number(&l, conf, "EdgeResist", 500, false, &s->snap.edge_resist);
+	load_number(&l, conf, "WindowAttract", 500, false, &s->snap.window_attract);
+	load_number(&l, conf, "WindowResist", 500, false, &s->snap.window_resist);
 	const struct conf_entry *pe = general(conf, "Placement");
 	char bad[64];
 	if (pe && !place_parse(pe->value, &s->placement, bad, sizeof(bad))) {
