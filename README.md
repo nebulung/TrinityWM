@@ -9,7 +9,8 @@ with Emerald-style PNG window frames and Openbox's stacking wisdom.
 PekWM's soul, Emerald's glass, Openbox's wisdom.
 
 Built on wlroots, GPL-2.0-or-later. PekWM, Emerald and Openbox source may
-be studied and adapted under their GPL-2.0 licences, with credit. See
+be studied freely. Code is adapted only from files whose licence header
+allows "or later", keeping their notices and marking changes. See
 `TrinityWM.md` (the brief) and `HANDOFF.md` (current state).
 
 ## What works (milestone one)
