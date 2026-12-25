@@ -1,15 +1,15 @@
-# Theme format 2: proposal (not approved yet)
+# Theme format 2
 
-Status: a draft for review. Nothing here is built yet. The research behind it
+Status: approved 2026-12-25 (see §4). Nothing here is built yet. The research behind it
 is in `docs/research/`.
 
 ## Aims
 
 1. **Format 1 still works.** Every format 1 theme, Reliquary included, loads
    unchanged. Format 2 adds keys and sections; it renames and removes none.
-2. **Emerald themes load directly.** A user's own `.emerald` file, or a theme
-   folder under `~/.emerald/themes/`, works without converting it by hand. The
-   pixmap engine comes first.
+2. **The native format can express what Emerald can,** so Emerald support
+   can be added later as a loader, with no format change. Emerald itself is
+   deferred: it ships only when themes match 1:1 (see §3).
 3. **Ideas are borrowed, never code we can't use.** Openbox and the Emerald
    engines are GPL-2.0 "or later", so their code can be adapted. PekWM is
    study-only. The `themer/main.c` file and the `include/` headers have no
@@ -77,6 +77,7 @@ Buttons {
 Variant Dialog     { Buttons { Maximize { } } }   # empty block = no Maximize
 Variant Maximized  { Frame { Focused = "frame-max.png"  Border = "0 26 0 0" } }
 Variant Borderless { Frame { Border = "0 0 0 0" } }
+# Also: Variant Urgent and Variant Shaded.
 ```
 
 New states, all optional and falling back to existing ones:
@@ -93,7 +94,11 @@ Left out on purpose:
 - **Button order set by the user.** It belongs in the config, not the theme,
   and it can wait.
 
-## 3. Emerald support
+## 3. Emerald support (deferred)
+
+Deferred until it can match themes 1:1. The pixmap engine can come close once
+parts exist; each code-drawn engine (line, legacy, oxygen, truglass, vrunner,
+zootreeves) needs its own port. The plan below stands for when it starts.
 
 - **Finding themes:** themes are folders in `~/.emerald/themes/<name>/`, plus
   `.emerald` files placed in `~/.config/trinitywm/themes/`.
@@ -121,16 +126,23 @@ Left out on purpose:
 - **Other engines:** for now a theme naming an engine other than pixmap gets a
   plain frame and a log line. Line and legacy are small enough to add later.
 
-## 4. Questions for you
+## 4. Decisions (2026-12-25)
 
-1. Is the **parts** renderer the right core change? The other way is to convert
-   Emerald themes into nine-slice pictures at load time. That's simpler, but
-   tiled edges and the title pieces that follow the text would be lost.
-2. Should the **generated shadow** come now, or stay painted into the PNG?
-   Emerald themes have no shadow pictures, so they would need one.
-3. Do we want **variants by window kind** (Dialog, Maximized, Borderless)? Or
-   is "Maximized" enough for now?
-4. **Selecting a theme:** should config say `Theme = "emerald:Name"`, or should
-   one name search both kinds? This changes the config format, so it's your
-   call.
-5. Should button art support both **strips and separate files**, or only one?
+1. **Parts renderer: yes.** Nine-slice becomes one layout of parts.
+2. **Generated shadow: in the format now,** built after the buttons. The
+   shadow does not count for click-through or resize zones.
+3. **Variants: all kinds** (Dialog, Maximized, Borderless, Urgent, Shaded),
+   through one override mechanism.
+4. **Config:** `Theme = "Name"` stays. `Theme = "emerald:Name"` is added with
+   Emerald support.
+5. **Button art:** strips and separate files are both supported; the loader
+   turns both into the same thing.
+
+## 5. Build order
+
+1. Parts renderer; format 1 drawn through it, with no visible change.
+2. `Fill` and the new frame keys.
+3. More buttons, toggled and unfocused states, strips.
+4. Variants.
+5. Generated shadow and title shadow.
+6. Emerald, when 1:1 is in reach.
