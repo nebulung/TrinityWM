@@ -4,8 +4,10 @@
  *
  * Format: Section { Key = "value" }. Sections may nest; a nested section's
  * name is its path joined with dots, such as "Buttons.Close". A name may be
- * put in quotes to hold spaces, such as "Mod4 Shift a" = "Close"; a section
- * name can't hold a dot.
+ * put in quotes to hold spaces, such as "Mod4 Shift a" = "Close". A section
+ * name can hold a dot only in quotes, such as a rule's "app_id=org.foo".
+ * Each opened section gets its own block number, so two sections of the
+ * same name stay apart.
  *
  * Comments: # or // to the end of the line, and slash-star ... star-slash
  * across lines, anywhere outside quotes. Inside quotes, \" \\ and \$ are
@@ -42,6 +44,7 @@ struct conf_entry {
 	char *key;
 	char *value;
 	int line;
+	unsigned block;   /* the section it was in; unique within the conf */
 };
 
 struct conf_var;
@@ -50,6 +53,7 @@ struct conf_template;
 struct conf {
 	struct conf_entry *entries; /* in file order */
 	size_t len;
+	unsigned nblocks; /* sections opened so far */
 	/* Private to conf.c. */
 	char **files;
 	size_t nfiles;

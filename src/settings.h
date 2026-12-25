@@ -14,6 +14,7 @@
 #include <xkbcommon/xkbcommon.h>
 #include "action.h"
 #include "conf.h"
+#include "rules.h"
 
 /* The same values as wlroots' WLR_MODIFIER_*; trinitywm.c checks this. */
 #define SETTINGS_MOD_SHIFT 1u
@@ -71,6 +72,7 @@ struct mouse_binding {
 };
 
 struct settings {
+	struct rules rules;
 	char *theme;
 	char *terminal;
 	uint32_t mod; /* what "Mod" stood for */

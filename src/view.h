@@ -50,6 +50,8 @@ struct view {
 	bool mapped;
 	bool decorated;                    /* the app wants TrinityWM's frame */
 	bool marked;                       /* for AttachMarked */
+	int rule_decor;                    /* -1, or a rule's Decor: 0 or 1 */
+	char *group;                       /* a rule's Group, or NULL */
 };
 
 #endif

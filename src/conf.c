@@ -34,6 +34,7 @@ struct parser {
 	bool in_comment;      /* inside a block comment */
 	char path[MAX_PATH];  /* current section path, dot-joined */
 	size_t depth_len[MAX_DEPTH + 1]; /* path length at each depth */
+	unsigned block[MAX_DEPTH + 1];   /* block number at each depth */
 	int depth;
 	int skip_depth;       /* sections being ignored after a mistake */
 	int define_depth;     /* depth of the open Define, or 0 */
@@ -202,7 +203,7 @@ static bool read_value(struct parser *p, const char **s, char *out,
 
 static void push_entry(struct conf_entry **entries, size_t *len,
 		const char *file, const char *section, const char *key,
-		size_t key_len, const char *value, int line) {
+		size_t key_len, const char *value, int line, unsigned block) {
 	struct conf_entry *e = grow(*entries, *len, sizeof(*e));
 	if (e == NULL) {
 		return;
@@ -214,6 +215,7 @@ static void push_entry(struct conf_entry **entries, size_t *len,
 	e->key = strndup(key, key_len);
 	e->value = strdup(value);
 	e->line = line;
+	e->block = block;
 	if (!e->section || !e->key || !e->value) {
 		free(e->section);
 		free(e->key);
@@ -233,7 +235,7 @@ static void emit(struct parser *p, const char *section, const char *key,
 		}
 		struct conf_template *t = &p->out->templates[p->tmpl];
 		push_entry(&t->entries, &t->len, file, rel, key, key_len, value,
-			line);
+			line, 0);
 		return;
 	}
 	if (section[0] == '\0') {
@@ -241,7 +243,7 @@ static void emit(struct parser *p, const char *section, const char *key,
 		return;
 	}
 	push_entry(&p->out->entries, &p->out->len, file, section, key, key_len,
-		value, line);
+		value, line, p->depth > 0 ? p->block[p->depth - 1] : 0);
 }
 
 static bool open_section(struct parser *p, const char *name, size_t len) {
@@ -265,6 +267,7 @@ static bool open_section(struct parser *p, const char *name, size_t len) {
 	}
 	memcpy(p->path + cur, name, len);
 	p->path[cur + len] = '\0';
+	p->block[p->depth] = ++p->out->nblocks;
 	p->depth++;
 	return true;
 }
@@ -553,7 +556,7 @@ static void parse_line(struct parser *p, const char *s) {
 				warnf(p, "a section name can't start with $; it is ignored",
 					NULL);
 				p->skip_depth++;
-			} else if (memchr(name, '.', name_len)) {
+			} else if (!quoted && memchr(name, '.', name_len)) {
 				warnf(p, "a section name can't hold a dot; it is ignored",
 					NULL);
 				p->skip_depth++;

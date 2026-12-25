@@ -33,6 +33,9 @@ allows "or later", keeping their notices and marking changes. See
 - Tabs, as in PekWM: a frame holds several windows, which share its place
   and state. Mark and attach, tag a frame to catch new windows, drag tabs
   between frames with the middle button, detach or split.
+- Per-app rules matched on app_id and title, with regexes: size and place,
+  maximise, shade, iconify, layer, decorations, focus, and groups that
+  open as tabs. Every matching rule applies, later ones on top.
 - Shortcuts, Mod+drag, the terminal and the theme are set in
   `~/.config/trinitywm/trinitywm.conf` (see `config/trinitywm.conf`).
 - Themes are folders with a `theme.conf` and PNGs. A missing or broken

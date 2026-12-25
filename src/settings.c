@@ -582,6 +582,8 @@ static void load_entries(struct loader *l, const struct conf *conf) {
 			load_key(l, c);
 		} else if (section_is(c->section, "Mouse")) {
 			load_mouse(l, c);
+		} else if (section_is(c->section, "Rules")) {
+			/* rules_load reads these. */
 		} else {
 			/* Report each unknown section once, at its first setting. */
 			bool seen = false;
@@ -590,7 +592,7 @@ static void load_entries(struct loader *l, const struct conf *conf) {
 			}
 			if (!seen) {
 				warnf(l, c, "unknown section \"%s\"; use General, "
-					"Keys or Mouse", c->section);
+					"Keys, Mouse or Rules", c->section);
 			}
 		}
 	}
@@ -660,6 +662,7 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 	for (size_t i = 0; i < s->nkeys; i++) {
 		s->keys[i].file = NULL;
 	}
+	rules_load(&s->rules, conf, warn, data);
 }
 
 int settings_find_key(const struct settings *s, int chain, uint32_t mods,
@@ -700,5 +703,6 @@ void settings_finish(struct settings *s) {
 	free(s->buttons);
 	free(s->theme);
 	free(s->terminal);
+	rules_finish(&s->rules);
 	*s = (struct settings){0};
 }

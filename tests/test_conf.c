@@ -308,12 +308,12 @@ static void test_quoted_names(void) {
 		"  \"a.b\" { c = \"d\" }\n"
 		"  \"\" = \"x\"\n"
 		"}\n");
-	CHECK(warnings == 3); /* $Not unknown, the dot, the empty name */
+	CHECK(warnings == 2); /* $Not unknown, the empty name */
 	CHECK(eq(conf_get(&c, "Keys", "Mod4 Shift a"), "Close"));
 	CHECK(eq(conf_get(&c, "Keys.Ctrl x", "b"), "Exit"));
 	CHECK(eq(conf_get(&c, "Keys", "$Not a var"), "v"));
 	CHECK(eq(conf_get(&c, "Keys", "INCLUDE"), "just a key"));
-	CHECK(conf_get(&c, "Keys.a.b", "c") == NULL);
+	CHECK(eq(conf_get(&c, "Keys.a.b", "c"), "d")); /* a dot in quotes */
 	conf_finish(&c);
 }
 

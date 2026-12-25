@@ -29,7 +29,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
-#define _POSIX_C_SOURCE 200112L
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <getopt.h>
 #include <signal.h>
@@ -597,6 +597,120 @@ static void move_to_frame(struct view *view, struct frame *to,
 	if (!from->view) {
 		destroy_frame(server, from);
 	}
+}
+
+/* ---- Per-app rules -------------------------------------------------------- */
+
+static void xdg_view_update_decoration(struct xdg_view *xv);
+
+/* A dialog: a window with a parent. */
+static bool xdg_parent(struct view *view) {
+	struct xdg_view *xv = wl_container_of(view, xv, view);
+	return xv->xdg_toplevel->parent != NULL;
+}
+
+static int rule_length(const struct rule_length *len, int span) {
+	return len->percent ? span * len->value / 100 : len->value;
+}
+
+/* A rule's Geometry: the size is the window's own, without its frame; the
+ * position is the frame's, from the left/top or, with -, the right/bottom
+ * edge of the usable area. */
+static void apply_rule_geometry(struct view *view,
+		const struct rule_geometry *g) {
+	struct frame *f = view->frame;
+	struct wlr_box area = output_area(view);
+	if (area.width <= 0 || area.height <= 0) {
+		return;
+	}
+	struct theme_box b = frame_border(f);
+	bool held = f->maximized || f->fullscreen;
+	struct wlr_box box = f->restore;
+	if (!held) {
+		box = view_box(view);
+		view->impl->get_target_size(view, &box.width, &box.height);
+	}
+	if (g->has_size) {
+		box.width = rule_length(&g->width, area.width);
+		box.height = rule_length(&g->height, area.height);
+		if (g->width.percent) {
+			box.width -= b.left + b.right;
+		}
+		if (g->height.percent) {
+			box.height -= b.top + b.bottom;
+		}
+		box.width = box.width < 1 ? 1 : box.width;
+		box.height = box.height < 1 ? 1 : box.height;
+	}
+	if (g->has_position) {
+		int fw = box.width + b.left + b.right;
+		int fh = box.height + b.top + b.bottom;
+		int x = rule_length(&g->x, area.width);
+		int y = rule_length(&g->y, area.height);
+		box.x = area.x + (g->x.from_end ? area.width - fw - x : x) + b.left;
+		box.y = area.y + (g->y.from_end ? area.height - fh - y : y) + b.top;
+	}
+	if (held) {
+		f->restore = box; /* where it goes back to */
+	} else {
+		set_view_box(view, box);
+	}
+}
+
+/* Another open window in this group, to join as a tab. */
+static struct view *group_member(struct view *view, const char *group) {
+	struct view *other;
+	wl_list_for_each(other, &view->server->views, link) {
+		if (other != view && other->mapped && other->group &&
+				other->frame != view->frame &&
+				strcmp(other->group, group) == 0) {
+			return other;
+		}
+	}
+	return NULL;
+}
+
+/* Apply what the rules set. Returns false if the window was made a tab of
+ * another frame by its Group, which then decides its state. */
+static bool apply_rules(struct view *view, const struct rule_props *p) {
+	if (p->group) {
+		free(view->group);
+		view->group = strdup(p->group);
+		struct view *other = group_member(view, p->group);
+		if (other) {
+			move_to_frame(view, other->frame, NULL);
+			return false;
+		}
+	}
+	if (p->decor >= 0 && p->decor != view->rule_decor) {
+		view->rule_decor = p->decor;
+		struct xdg_view *xv = wl_container_of(view, xv, view);
+		xdg_view_update_decoration(xv);
+	}
+	if (view->frame->view != view) {
+		return true; /* a hidden tab: its frame's state is the shown tab's */
+	}
+	if (p->layer >= 0) {
+		static const enum frame_layer layers[] = {
+			[RULE_LAYER_BELOW] = FRAME_LAYER_BELOW,
+			[RULE_LAYER_NORMAL] = FRAME_LAYER_NORMAL,
+			[RULE_LAYER_ABOVE] = FRAME_LAYER_ABOVE,
+		};
+		view_set_layer(view, layers[p->layer]);
+	}
+	if (p->has_geometry) {
+		apply_rule_geometry(view, &p->geometry);
+	}
+	if (p->maximized >= 0) {
+		view_maximize(view, (unsigned)p->maximized);
+	}
+	if (p->fullscreen >= 0) {
+		view_set_fullscreen(view, p->fullscreen);
+	}
+	if (p->shaded >= 0) {
+		view_set_shaded(view, p->shaded);
+	}
+	return true;
 }
 
 /* Place a frame by its outside edges. */
@@ -2258,11 +2372,13 @@ static const struct view_impl xdg_view_impl = {
  */
 static void xdg_view_update_decoration(struct xdg_view *xv) {
 	bool decorated = false;
+	int rule = xv->view.rule_decor;
 	if (xv->decoration) {
 		/* With xdg-decoration the compositor decides. We say server-side
-		 * unless the app asked for client-side. A configure may only be sent
-		 * once the surface has made its first commit. */
-		enum wlr_xdg_toplevel_decoration_v1_mode mode =
+		 * unless the app asked for client-side and no rule says Decor = yes.
+		 * A configure may only be sent once the surface has made its first
+		 * commit. */
+		enum wlr_xdg_toplevel_decoration_v1_mode mode = rule != 1 &&
 			xv->decoration->requested_mode ==
 				WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE ?
 			WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE :
@@ -2274,6 +2390,9 @@ static void xdg_view_update_decoration(struct xdg_view *xv) {
 	} else if (xv->kde_decoration) {
 		decorated = xv->kde_decoration->mode ==
 			WLR_SERVER_DECORATION_MANAGER_MODE_SERVER;
+	}
+	if (rule >= 0) {
+		decorated = rule; /* Decor = no: server-side, but no frame */
 	}
 	xv->view.decorated = decorated;
 	frame_update_decorated(xv->view.frame);
@@ -2367,6 +2486,27 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 		return;
 	}
 
+	struct rule_props rp;
+	rules_match(&server->settings.rules, view->impl->get_app_id(view),
+		view->impl->get_title(view), RULE_ON_NEW,
+		xv->xdg_toplevel->parent != NULL, &rp);
+	if (rp.group) {
+		free(view->group);
+		view->group = strdup(rp.group);
+		struct view *other = group_member(view, rp.group);
+		if (other) {
+			view->mapped = true;
+			move_to_frame(view, other->frame, NULL);
+			if (rp.focus != 0) {
+				focus_view(view);
+			} else {
+				wl_list_remove(&view->link);
+				wl_list_insert(server->views.prev, &view->link);
+			}
+			return;
+		}
+	}
+
 	/* Open each new window a little below and right of the last one. */
 	struct theme_box b = frame_border(view->frame);
 	frame_set_position(view->frame, server->next_x - b.left,
@@ -2389,9 +2529,21 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	if (xv->xdg_toplevel->requested.maximized) {
 		view_maximize(view, FRAME_MAX_HORIZONTAL | FRAME_MAX_VERTICAL);
 	}
-	/* focus_view puts it at the front of the list, after unfocusing the
-	 * window that was there. */
-	focus_view(view);
+	/* Rules win over what the app asked for. */
+	apply_rules(view, &rp);
+	struct view *focused = focused_view(server);
+	if (rp.focus == 0 && focused) {
+		/* Behind the focused window in the focus order. */
+		wl_list_remove(&view->link);
+		wl_list_insert(&focused->link, &view->link);
+	} else {
+		/* focus_view puts it at the front of the list, after unfocusing
+		 * the window that was there. */
+		focus_view(view);
+	}
+	if (rp.iconified == 1) {
+		view_iconify(view);
+	}
 }
 
 static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
@@ -2485,6 +2637,7 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
 	} else {
 		destroy_frame(xv->view.server, f);
 	}
+	free(xv->view.group);
 	free(xv);
 }
 
@@ -2584,6 +2737,7 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	struct xdg_view *xv = calloc(1, sizeof(*xv));
 	struct view *view = &xv->view;
 	view->impl = &xdg_view_impl;
+	view->rule_decor = -1;
 	view->server = server;
 	view->id = ++server->last_view_id;
 	wl_list_init(&view->link);
@@ -2719,7 +2873,7 @@ static int reconfigure(struct trinitywm_server *server) {
 	server->settings = settings;
 	struct theme *old = server->theme;
 	server->theme = theme;
-	struct view *view;
+	struct view *view, *tmp;
 	wl_list_for_each(view, &server->views, link) {
 		frame_set_theme(view->frame, theme);
 		if (view->frame->maximized) {
@@ -2727,6 +2881,23 @@ static int reconfigure(struct trinitywm_server *server) {
 		}
 	}
 	theme_destroy(old);
+	/* Rules with ApplyOn = "Reload". A Group may move a window between
+	 * frames, but not change the focus order being walked. */
+	wl_list_for_each_safe(view, tmp, &server->views, link) {
+		if (!view->mapped) {
+			continue;
+		}
+		struct rule_props rp;
+		rules_match(&server->settings.rules, view->impl->get_app_id(view),
+			view->impl->get_title(view), RULE_ON_RELOAD,
+			xdg_parent(view), &rp);
+		apply_rules(view, &rp);
+		if (rp.iconified == 1) {
+			view_iconify(view);
+		} else if (rp.iconified == 0 && view->frame->iconified) {
+			focus_view(view);
+		}
+	}
 	return 0;
 }
 

@@ -53,7 +53,7 @@ theme_lib = static_library('theme', 'src/theme.c',
   dependencies: [cairo, m], link_with: conf_lib)
 parts_lib = static_library('parts', 'src/parts.c', dependencies: cairo)
 action_lib = static_library('action', 'src/action.c')
-settings_lib = static_library('settings', 'src/settings.c',
+settings_lib = static_library('settings', ['src/settings.c', 'src/rules.c'],
   dependencies: xkbcommon, link_with: [conf_lib, action_lib])
 
 executable('trinitywm',
@@ -89,3 +89,6 @@ test('settings', executable('test_settings', 'tests/test_settings.c',
     dependencies: xkbcommon, link_with: [settings_lib, action_lib, conf_lib]),
   args: [meson.project_source_root() / 'config/trinitywm.conf'],
 )
+
+test('rules', executable('test_rules', ['tests/test_rules.c', 'src/rules.c'],
+  link_with: conf_lib))
