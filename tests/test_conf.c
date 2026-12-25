@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* Tests for the shared parser, including broken files. */
 #include "../src/conf.h"
 

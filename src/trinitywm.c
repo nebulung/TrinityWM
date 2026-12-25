@@ -1,5 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * TrinityWM: a minimal compositor, adapted from tinywl (wlroots 0.17.1).
+ *
+ * TrinityWM is free software under the GNU General Public License, version 2
+ * or (at your option) any later version. See LICENSE.
  *
  * tinywl's notice, which applies to the code taken from it:
  *

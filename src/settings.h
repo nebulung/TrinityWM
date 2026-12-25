@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* trinitywm.conf turned into settings: the terminal, the Mod key, shortcuts
  * and Mod+drag. Knows nothing about wlroots, so it can be tested alone.
  *

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The shared parser for trinitywm.conf and theme.conf.
  *
  * Format: Section { Key = "value" }. Sections may nest; a nested section's

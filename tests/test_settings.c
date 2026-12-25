@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* Tests for settings.c. With one argument, also loads that file (the shipped
  * trinitywm.conf) and expects no warnings. */
 #include <linux/input-event-codes.h>

@@ -22,11 +22,11 @@ A successor to three X11 projects, combining:
   for Openbox themes (themerc + XBM masks).
 
 **Licence and source policy (decided 2026-12-25, supersedes the earlier
-independent-implementation rule): TrinityWM is GPL-2.0.** PekWM, Openbox and
+independent-implementation rule): TrinityWM is GPL-2.0-or-later.** PekWM, Openbox and
 Emerald are all GPL-2.0 family, so their source may be opened, studied and
 adapted where it helps make the best window manager possible. Keep original
-copyright notices on adapted code and mark changes, per GPL-2.0. Add the
-GPL-2.0 LICENSE file. Credit all three in the README. Existing Openbox and
+copyright notices on adapted code and mark changes, per GPL-2.0. The LICENSE
+file holds the GPL-2.0 text. Credit all three in the README. Existing Openbox and
 Emerald themes have their own licences: load them one day, but don't bundle
 them. The unlicensed "Emerald Theme/" artwork folder is never committed.
 

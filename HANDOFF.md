@@ -6,9 +6,9 @@ applies in full; this file records what has been decided since.
 
 ## Where things stand
 
-The design for milestone one is approved. No compositor code exists and
-nothing has been built. The folder is a git repository (cloned to
-`~/Projects/TrinityWM` on Mint 22.3, X11 session); commit 1 below is done.
+The design for milestone one is approved. This repo (github.com/nebulung/TrinityWM) is the source of truth; the
+laptop clone is `~/Projects/TrinityWM` on Mint 22.3, X11 session. Commit 1
+below is done.
 Mint offers `libwlroots-dev` 0.17.1, so wlroots is not built from source.
 Commit 2 (tinywl-shaped compositor, Meson, input log) is done and runs
 nested with foot. Build deps are installed. The Mod-key test is done (see
@@ -52,7 +52,7 @@ its own), so keep that notice when deriving from it.
 
 ## Still open: ask, don't assume
 
-- **Licence:** not chosen. Don't add a LICENSE file or name one.
+- **Licence:** GPL-2.0-or-later, decided 2026-12-25. PekWM/Openbox/Emerald source may be studied and adapted; keep copyright notices, mark changes. Only adapt code whose own header allows "or later". Our files carry `SPDX-License-Identifier: GPL-2.0-or-later`. Supersedes the brief's earlier independent-implementation wording.
 - **Test apps:** `foot` is installed and runs nested. Don't rely on Mint's usual terminal: it may draw its own titlebar,
   or open in Cinnamon instead of inside TrinityWM.
 - **Title shadow:** the preview draws a soft dark shadow behind the title text.

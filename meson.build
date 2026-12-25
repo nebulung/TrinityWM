@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 project('trinitywm', 'c',
   version: '0.1.0',
   meson_version: '>=1.0',
