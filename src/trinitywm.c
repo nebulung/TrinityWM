@@ -83,6 +83,7 @@ enum trinitywm_cursor_mode {
 	TINYWL_CURSOR_PASSTHROUGH,
 	TINYWL_CURSOR_MOVE,
 	TINYWL_CURSOR_RESIZE,
+	TINYWL_CURSOR_GROUP,  /* GroupingDrag: a tab is being dragged */
 };
 
 struct trinitywm_server {
@@ -132,6 +133,7 @@ struct trinitywm_server {
 	struct wl_list keyboards;
 	enum trinitywm_cursor_mode cursor_mode;
 	struct view *grabbed_view;
+	struct frame *tagged;   /* the frame new windows join, or NULL */
 	double grab_x, grab_y;
 	struct wlr_box grab_geobox;
 	uint32_t resize_edges;
@@ -227,6 +229,38 @@ struct trinitywm_keyboard {
 	struct wl_listener destroy;
 };
 
+/* Show a tab in its frame. The frame's size and state are the window's:
+ * the tab is asked to take them, now that it is seen. */
+static void show_tab(struct view *view) {
+	struct frame *f = view->frame;
+	struct view *old = f->view;
+	if (old == view) {
+		return;
+	}
+	int width, height, w, h;
+	old->impl->get_target_size(old, &width, &height);
+	frame_show_view(f, view);
+	view->impl->set_maximized(view, f->maximized & FRAME_MAX_HORIZONTAL,
+		f->maximized & FRAME_MAX_VERTICAL);
+	view->impl->set_fullscreen(view, f->fullscreen);
+	view->impl->get_target_size(view, &w, &h);
+	if (width > 0 && height > 0 && (w != width || h != height)) {
+		view->impl->set_size(view, width, height);
+	}
+}
+
+/* The window to focus when the focused one goes: the first in focus order
+ * that is a shown tab and not iconified. */
+static struct view *next_focus(struct trinitywm_server *server) {
+	struct view *view;
+	wl_list_for_each(view, &server->views, link) {
+		if (view == view->frame->view && !view->frame->iconified) {
+			return view;
+		}
+	}
+	return NULL;
+}
+
 static void focus_view(struct view *view) {
 	/* Note: this function only deals with keyboard focus. */
 	if (view == NULL) {
@@ -235,6 +269,7 @@ static void focus_view(struct view *view) {
 	struct trinitywm_server *server = view->server;
 	struct wlr_seat *seat = server->seat;
 	struct wlr_surface *surface = view->impl->surface(view);
+	show_tab(view);
 	if (view->frame->iconified) {
 		/* Focusing an iconified window brings it back. */
 		view->frame->iconified = false;
@@ -332,6 +367,9 @@ static void forget_buttons(struct trinitywm_server *server,
 	struct frame *frame);
 static void idle_reconfigure(void *data);
 static struct wlr_box view_box(struct view *view);
+static struct view *view_at(struct trinitywm_server *server, double lx,
+	double ly, struct wlr_scene_node **node_out,
+	struct wlr_surface **surface, double *sx, double *sy);
 
 static void reset_chains(struct trinitywm_server *server, int break_chroots);
 
@@ -440,6 +478,7 @@ static void view_set_layer(struct view *view, enum frame_layer layer) {
 }
 
 static void view_maximize(struct view *view, unsigned ways) {
+	view = view->frame->view; /* the frame's state, through its shown tab */
 	struct frame *f = view->frame;
 	if (ways == f->maximized) {
 		return;
@@ -455,6 +494,7 @@ static void view_maximize(struct view *view, unsigned ways) {
 }
 
 static void view_set_fullscreen(struct view *view, bool fullscreen) {
+	view = view->frame->view;
 	struct frame *f = view->frame;
 	if (fullscreen == f->fullscreen) {
 		return;
@@ -480,6 +520,7 @@ static void view_set_shaded(struct view *view, bool shaded) {
 /* Hide the window and give focus to the next one. Focusing it again
  * brings it back. */
 static void view_iconify(struct view *view) {
+	view = view->frame->view;
 	struct trinitywm_server *server = view->server;
 	struct frame *f = view->frame;
 	if (f->iconified || !view->mapped) {
@@ -488,22 +529,192 @@ static void view_iconify(struct view *view) {
 	if (view == server->grabbed_view) {
 		reset_cursor_mode(server);
 	}
-	bool was_focused = view == focused_view(server);
+	struct view *focused = focused_view(server);
+	bool was_focused = focused && focused->frame == f;
 	forget_buttons(server, f);
 	f->iconified = true;
 	wlr_scene_node_set_enabled(&f->tree->node, false);
 	view->impl->set_activated(view, false);
 	frame_set_focused(f, false);
-	/* To the back of the focus order. */
-	wl_list_remove(&view->link);
-	wl_list_insert(server->views.prev, &view->link);
+	/* Every tab to the back of the focus order. */
+	struct view *tab;
+	wl_list_for_each(tab, &f->views, tab_link) {
+		wl_list_remove(&tab->link);
+		wl_list_insert(server->views.prev, &tab->link);
+	}
 	if (was_focused) {
-		struct view *next = focused_view(server);
-		if (next && !next->frame->iconified) {
+		struct view *next = next_focus(server);
+		if (next) {
 			focus_view(next);
 		} else {
 			wlr_seat_keyboard_notify_clear_focus(server->seat);
 		}
+	}
+}
+
+/* ---- Tabs ---------------------------------------------------------------- */
+
+static void destroy_frame(struct trinitywm_server *server, struct frame *f) {
+	forget_buttons(server, f);
+	if (server->tagged == f) {
+		server->tagged = NULL;
+	}
+	frame_destroy(f);
+}
+
+/* Take a tab out of its frame, showing the next one if it was shown. The
+ * caller gives it another frame before the old one may go. */
+static void take_tab_out(struct view *view) {
+	struct frame *f = view->frame;
+	if (f->view == view && frame_count_views(f) > 1) {
+		show_tab(frame_view_rel(f, view, 1));
+	}
+	frame_remove_view(f, view);
+}
+
+/* Put the window in another frame, after a tab (NULL: at the end), at that
+ * frame's size and state. Its old frame goes if left empty. */
+static void move_to_frame(struct view *view, struct frame *to,
+		struct view *after) {
+	struct trinitywm_server *server = view->server;
+	struct frame *from = view->frame;
+	if (from == to) {
+		return;
+	}
+	if (view == server->grabbed_view &&
+			server->cursor_mode != TINYWL_CURSOR_GROUP) {
+		reset_cursor_mode(server);
+	}
+	struct view *shown = to->view;
+	int width, height;
+	shown->impl->get_target_size(shown, &width, &height);
+	take_tab_out(view);
+	frame_add_view(to, view, after);
+	view->impl->set_maximized(view, to->maximized & FRAME_MAX_HORIZONTAL,
+		to->maximized & FRAME_MAX_VERTICAL);
+	view->impl->set_fullscreen(view, to->fullscreen);
+	view->impl->set_size(view, width, height);
+	if (!from->view) {
+		destroy_frame(server, from);
+	}
+}
+
+/* Place a frame by its outside edges. */
+static void set_outer_box(struct view *view, struct wlr_box o) {
+	struct theme_box b = frame_border(view->frame);
+	set_view_box(view, (struct wlr_box){o.x + b.left, o.y + b.top,
+		o.width - b.left - b.right, o.height - b.top - b.bottom});
+}
+
+/* The frame's outside edges, at the size it is asked to be. */
+static struct wlr_box outer_box(struct view *view) {
+	struct theme_box b = frame_border(view->frame);
+	struct wlr_box box = view_box(view->frame->view);
+	view->frame->view->impl->get_target_size(view->frame->view, &box.width,
+		&box.height);
+	return (struct wlr_box){box.x - b.left, box.y - b.top,
+		box.width + b.left + b.right, box.height + b.top + b.bottom};
+}
+
+/* Give a tab a frame of its own with these outside edges. */
+static void detach_to(struct view *view, struct wlr_box o) {
+	struct trinitywm_server *server = view->server;
+	struct frame *from = view->frame;
+	struct frame *f = frame_create(server->layers[from->layer], NULL,
+		from->theme);
+	f->layer = from->layer;
+	frame_set_scale(f, from->scale);
+	take_tab_out(view);
+	frame_add_view(f, view, NULL);
+	view->impl->set_maximized(view, false, false);
+	view->impl->set_fullscreen(view, false);
+	set_outer_box(view, o);
+	focus_view(view);
+}
+
+/* Detach, a little below and right; split, sharing the frame's room: the
+ * old frame keeps the left or top half. */
+static void view_detach(struct view *view, int split) {
+	struct frame *from = view->frame;
+	if (frame_count_views(from) < 2) {
+		return;
+	}
+	if (split) {
+		view_set_fullscreen(view, false);
+		if (from->maximized) {
+			from->maximized = 0;
+			from->view->impl->set_maximized(from->view, false, false);
+			frame_update_buttons(from);
+		}
+	}
+	struct wlr_box o = outer_box(view), keep = o;
+	if (split == ACTION_DETACHSPLITHORZ) {
+		keep.width = o.width / 2;
+		o.x += keep.width;
+		o.width -= keep.width;
+	} else if (split == ACTION_DETACHSPLITVERT) {
+		keep.height = o.height / 2;
+		o.y += keep.height;
+		o.height -= keep.height;
+	} else {
+		o.x += 32;
+		o.y += 32;
+	}
+	detach_to(view, o);
+	if (split) {
+		set_outer_box(from->view, keep);
+	}
+}
+
+/* The frame dir places on from in focus order, wrapping round. */
+static struct frame *frame_rel(struct trinitywm_server *server,
+		struct frame *from, int dir) {
+	struct frame *frames[256];
+	int n = 0, cur = -1;
+	struct view *v;
+	wl_list_for_each(v, &server->views, link) {
+		if (v == v->frame->view && !v->frame->iconified && n < 256) {
+			if (v->frame == from) {
+				cur = n;
+			}
+			frames[n++] = v->frame;
+		}
+	}
+	if (n < 2 || cur < 0) {
+		return NULL;
+	}
+	return frames[((cur + dir) % n + n) % n];
+}
+
+/* A dragged tab let go: onto another frame it joins it, before the tab
+ * under the pointer; onto its own titlebar it moves there; elsewhere it
+ * gets a frame of its own. */
+static void drop_tab(struct trinitywm_server *server) {
+	struct view *view = server->grabbed_view;
+	if (!view || !view->mapped) {
+		return;
+	}
+	double x = server->cursor->x, y = server->cursor->y, sx, sy;
+	struct wlr_surface *surface;
+	struct view *under = view_at(server, x, y, NULL, &surface, &sx, &sy);
+	struct frame *from = view->frame;
+	if (under && under->frame != from) {
+		struct frame_hit hit = frame_hit_at(under->frame, x, y);
+		struct view *after = hit.part == FRAME_PART_TITLEBAR && hit.tab ?
+			hit.tab : NULL;
+		move_to_frame(view, under->frame, after);
+		focus_view(view);
+	} else if (under) {
+		struct frame_hit hit = frame_hit_at(from, x, y);
+		if (hit.part == FRAME_PART_TITLEBAR && hit.tab) {
+			frame_move_view(from, view, hit.tab);
+		}
+	} else if (frame_count_views(from) > 1) {
+		struct wlr_box o = outer_box(view);
+		struct theme_box b = frame_border(from);
+		o.x = x - 40;
+		o.y = y - b.top / 2;
+		detach_to(view, o);
 	}
 }
 
@@ -518,6 +729,9 @@ static bool test_view(const struct action *a, struct view *view) {
 		.maximized_vertical = view->frame->maximized & FRAME_MAX_VERTICAL,
 		.iconified = view->frame->iconified,
 		.shaded = view->frame->shaded,
+		.marked = view->marked,
+		.tagged = view->frame->tagged,
+		.tabbed = frame_count_views(view->frame) > 1,
 		.omnipresent = view->frame->sticky,
 		.fullscreen = view->frame->fullscreen,
 		.app_id = view->impl->get_app_id(view),
@@ -671,6 +885,87 @@ static bool run_list(struct trinitywm_server *server,
 					layer = FRAME_LAYER_BELOW;
 				}
 				view_set_layer(view, layer);
+			}
+			break;
+		case ACTION_ACTIVATECLIENTREL:
+			if (view) {
+				focus_view(frame_view_rel(view->frame, view, a->value));
+			}
+			break;
+		case ACTION_ACTIVATECLIENTNUM:
+			if (view && a->value >= 1 &&
+					a->value <= frame_count_views(view->frame)) {
+				struct view *first = wl_container_of(
+					view->frame->views.next, first, tab_link);
+				focus_view(frame_view_rel(view->frame, first, a->value - 1));
+			}
+			break;
+		case ACTION_MOVECLIENTREL:
+			if (view) {
+				/* Along the tabs, stopping at the ends. */
+				struct wl_list *head = &view->frame->views;
+				struct wl_list *link = &view->tab_link;
+				for (int n = a->value; n > 0 && link->next != head; n--) {
+					link = link->next;
+				}
+				for (int n = a->value; n < 0 && link->prev != head; n++) {
+					link = link->prev;
+				}
+				struct view *target = wl_container_of(link, target, tab_link);
+				frame_move_view(view->frame, view, target);
+			}
+			break;
+		case ACTION_DETACH:
+		case ACTION_DETACHSPLITHORZ:
+		case ACTION_DETACHSPLITVERT:
+			if (view) {
+				view_detach(view, a->type == ACTION_DETACH ? 0 : a->type);
+			}
+			break;
+		case ACTION_TOGGLEMARKED:
+			if (view) {
+				view->marked = !view->marked;
+			}
+			break;
+		case ACTION_ATTACHMARKED:
+			if (view) {
+				struct view *v;
+				wl_list_for_each(v, &server->views, link) {
+					if (v->marked && v != view && v->mapped) {
+						move_to_frame(v, view->frame, NULL);
+					}
+					v->marked = false;
+				}
+				view->marked = false;
+				focus_view(view);
+			}
+			break;
+		case ACTION_TOGGLETAGGED:
+			if (view) {
+				struct frame *f = view->frame;
+				if (server->tagged) {
+					server->tagged->tagged = false;
+				}
+				server->tagged = server->tagged == f ? NULL : f;
+				f->tagged = server->tagged == f;
+			}
+			break;
+		case ACTION_ATTACHCLIENTINNEXTFRAME:
+		case ACTION_ATTACHCLIENTINPREVFRAME:
+			if (view) {
+				struct frame *to = frame_rel(server, view->frame,
+					a->type == ACTION_ATTACHCLIENTINNEXTFRAME ? 1 : -1);
+				if (to) {
+					move_to_frame(view, to, NULL);
+					focus_view(view);
+				}
+			}
+			break;
+		case ACTION_GROUPINGDRAG:
+			if (view && server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH &&
+					server->press.active) {
+				start_grab(view, TINYWL_CURSOR_GROUP, 0);
+				server->grab_button = server->press.button;
 			}
 			break;
 		case ACTION_IF:
@@ -1339,7 +1634,11 @@ static enum mouse_context context_at(struct trinitywm_server *server,
 		};
 		return contexts[hit.button];
 	}
-	case FRAME_PART_TITLEBAR: return MOUSE_TITLEBAR;
+	case FRAME_PART_TITLEBAR:
+		if (hit.tab) {
+			*view_out = hit.tab; /* actions go to the tab clicked */
+		}
+		return MOUSE_TITLEBAR;
 	case FRAME_PART_BORDER:   return MOUSE_BORDER;
 	case FRAME_PART_NONE:     return MOUSE_FRAME;
 	case FRAME_PART_RESIZE:   break;
@@ -1388,6 +1687,8 @@ static void process_cursor_motion(struct trinitywm_server *server, uint32_t time
 		return;
 	} else if (server->cursor_mode == TINYWL_CURSOR_RESIZE) {
 		process_cursor_resize(server, time);
+		return;
+	} else if (server->cursor_mode == TINYWL_CURSOR_GROUP) {
 		return;
 	}
 	if (server->press.active && !server->press.dragged) {
@@ -1558,8 +1859,12 @@ static void end_press(struct trinitywm_server *server,
 			event->button, event->state);
 	}
 	server->press.active = false;
+	if (server->cursor_mode == TINYWL_CURSOR_GROUP) {
+		drop_tab(server);
+	}
 	if (server->cursor_mode != TINYWL_CURSOR_PASSTHROUGH) {
 		reset_cursor_mode(server);
+		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
 	}
 }
 
@@ -1764,6 +2069,14 @@ static void start_grab(struct view *view, enum trinitywm_cursor_mode mode,
 		uint32_t edges) {
 	struct trinitywm_server *server = view->server;
 	struct frame *f = view->frame;
+	if (mode == TINYWL_CURSOR_GROUP) {
+		/* The tab itself is dragged; it is dropped in end_press. */
+		server->grabbed_view = view;
+		server->cursor_mode = mode;
+		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "grabbing");
+		return;
+	}
+	view = f->view;
 	if (f->fullscreen) {
 		return;
 	}
@@ -1962,7 +2275,8 @@ static void xdg_view_update_decoration(struct xdg_view *xv) {
 		decorated = xv->kde_decoration->mode ==
 			WLR_SERVER_DECORATION_MANAGER_MODE_SERVER;
 	}
-	frame_set_decorated(xv->view.frame, decorated);
+	xv->view.decorated = decorated;
+	frame_update_decorated(xv->view.frame);
 }
 
 static void xdg_decoration_request_mode(struct wl_listener *listener, void *data) {
@@ -2000,8 +2314,14 @@ static struct xdg_view *xdg_view_from_surface(struct wlr_xdg_surface *surface) {
 	}
 	struct wlr_scene_tree *content = surface->data;
 	struct frame *frame = content->node.parent->node.data;
-	struct xdg_view *xv = wl_container_of(frame->view, xv, view);
-	return xv;
+	struct view *view;
+	wl_list_for_each(view, &frame->views, tab_link) {
+		if (view->content == content) {
+			struct xdg_view *xv = wl_container_of(view, xv, view);
+			return xv;
+		}
+	}
+	return NULL;
 }
 
 static void server_new_xdg_decoration(struct wl_listener *listener, void *data) {
@@ -2039,6 +2359,14 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	struct view *view = &xv->view;
 	struct trinitywm_server *server = view->server;
 
+	if (server->tagged && server->tagged != view->frame) {
+		/* A tagged frame takes new windows as tabs. */
+		view->mapped = true;
+		move_to_frame(view, server->tagged, NULL);
+		focus_view(view);
+		return;
+	}
+
 	/* Open each new window a little below and right of the last one. */
 	struct theme_box b = frame_border(view->frame);
 	frame_set_position(view->frame, server->next_x - b.left,
@@ -2050,6 +2378,8 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	}
 
 	view->mapped = true;
+	view->frame->iconified = false;
+	wlr_scene_node_set_enabled(&view->frame->tree->node, true);
 	frame_set_scale(view->frame, frame_scale(server));
 	frame_update(view->frame);
 	/* States the app asked for before it was shown. */
@@ -2090,11 +2420,26 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	}
 	wl_list_remove(&view->link);
 	wl_list_init(&view->link);
+	view->marked = false;
+	struct frame *f = view->frame;
+	if (frame_count_views(f) > 1) {
+		/* Out of the tabs, into a hidden frame of its own until it is
+		 * shown again. */
+		struct frame *own = frame_create(server->layers[FRAME_LAYER_NORMAL],
+			NULL, f->theme);
+		take_tab_out(view);
+		frame_add_view(own, view, NULL);
+	} else if (server->tagged == f) {
+		server->tagged = NULL;
+		f->tagged = false;
+	}
+	/* Its frame, hidden until it is shown again. */
+	wlr_scene_node_set_enabled(&view->frame->tree->node, false);
 
 	/* Give focus to the window that is now on top, if there is one and
 	 * it isn't iconified. */
-	struct view *next = focused_view(server);
-	if (next && !next->frame->iconified) {
+	struct view *next = next_focus(server);
+	if (next) {
 		focus_view(next);
 	}
 }
@@ -2134,7 +2479,12 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
 	}
 	wl_list_remove(&xv->view.link);
 
-	frame_destroy(xv->view.frame);
+	struct frame *f = xv->view.frame;
+	if (frame_count_views(f) > 1) {
+		take_tab_out(&xv->view);
+	} else {
+		destroy_frame(xv->view.server, f);
+	}
 	free(xv);
 }
 
@@ -2237,9 +2587,9 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	view->server = server;
 	view->id = ++server->last_view_id;
 	wl_list_init(&view->link);
+	xv->xdg_toplevel = xdg_surface->toplevel;
 	struct frame *frame = frame_create(server->layers[FRAME_LAYER_NORMAL],
 		view, server->theme);
-	xv->xdg_toplevel = xdg_surface->toplevel;
 	view->content = wlr_scene_xdg_surface_create(frame->tree, xdg_surface);
 	xdg_surface->data = view->content;
 
@@ -2428,7 +2778,7 @@ static void handle_ctl(void *data, const char *request,
 		struct view *focused = focused_view(server);
 		struct view *view;
 		wl_list_for_each(view, &server->views, link) {
-			char app_id[256], title[512], states[96] = "";
+			char app_id[256], title[512], states[192] = "";
 			const struct frame *f = view->frame;
 			const char *names[] = {
 				f->maximized == (FRAME_MAX_HORIZONTAL | FRAME_MAX_VERTICAL) ?
@@ -2441,6 +2791,10 @@ static void handle_ctl(void *data, const char *request,
 				f->sticky ? "omnipresent" : NULL,
 				f->layer == FRAME_LAYER_ABOVE ? "above" :
 					f->layer == FRAME_LAYER_BELOW ? "below" : NULL,
+				frame_count_views(f) > 1 ? "tabbed" : NULL,
+				f->view != view ? "hiddentab" : NULL,
+				view->marked ? "marked" : NULL,
+				f->tagged ? "tagged" : NULL,
 			};
 			for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 				if (names[i]) {

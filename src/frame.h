@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* A frame is the decoration around a window, and it holds the window.
  *
- * In milestone one a frame always holds exactly one view; grouping later
- * means a frame holding several. The frame owns the scene tree that is
- * placed on screen: its picture, its buttons, and the view's own surfaces.
- * An undecorated frame draws nothing and has no border.
+ * A frame holds one or more views as tabs, one of them shown. It owns the
+ * scene tree that is placed on screen: its picture, its buttons, and the
+ * views' own surfaces. It also owns the window's place and state, which
+ * all its tabs share. With more than one tab the titlebar is split between
+ * them, each drawn with the titlebar picture. An undecorated frame draws
+ * nothing and has no border; a frame with tabs is always decorated.
  */
 #ifndef TRINITYWM_FRAME_H
 #define TRINITYWM_FRAME_H
@@ -46,6 +48,7 @@ struct frame_hit {
 	enum frame_part part;
 	uint32_t edges;      /* enum wlr_edges, for FRAME_PART_RESIZE */
 	enum theme_button_kind button; /* for FRAME_PART_BUTTON */
+	struct view *tab;    /* for FRAME_PART_TITLEBAR: the tab there */
 };
 
 struct frame_button {
@@ -55,12 +58,14 @@ struct frame_button {
 };
 
 struct frame {
-	struct view *view;
+	struct view *view;                /* the tab shown */
+	struct wl_list views;             /* every tab, in order */
 	const struct theme *theme;
 	struct wlr_scene_tree *tree;      /* node.data points back to the frame */
 	struct wlr_scene_buffer *image;   /* the drawn frame, behind the view */
 	struct frame_button buttons[THEME_BUTTON_KINDS];
 	bool decorated, focused;
+	bool tagged;                      /* new windows join this frame */
 	bool attention;                   /* the window wants attention */
 
 	/* The window's state. The frame draws shaded and fullscreen; the rest
@@ -78,7 +83,8 @@ struct frame {
 	/* What the picture was last drawn for, to redraw only on change. */
 	int drawn_width, drawn_height;
 	bool drawn_focused, drawn_attention;
-	char *drawn_title;
+	char *drawn_title;                /* every tab's title, and which is
+	                                   * shown */
 	cairo_surface_t *drawn;           /* kept for hit testing */
 	int titlebar_width;               /* as drawn: may hug the title */
 };
@@ -94,7 +100,25 @@ void frame_set_theme(struct frame *frame, const struct theme *theme);
  * fullscreen. */
 struct theme_box frame_border(const struct frame *frame);
 
-void frame_set_decorated(struct frame *frame, bool decorated);
+/* Add a tab after another (NULL: at the end) and show it. */
+void frame_add_view(struct frame *frame, struct view *view,
+	struct view *after);
+/* Take a tab out, showing its neighbour if it was shown. The caller gives
+ * the view another frame. */
+void frame_remove_view(struct frame *frame, struct view *view);
+/* Put a tab where target is, moving the tabs between along. */
+void frame_move_view(struct frame *frame, struct view *view,
+	struct view *target);
+/* Show this tab. */
+void frame_show_view(struct frame *frame, struct view *view);
+int frame_count_views(const struct frame *frame);
+/* The tab n places right of view (left if n < 0), wrapping round. */
+struct view *frame_view_rel(const struct frame *frame, struct view *view,
+	int n);
+
+/* Decorate the frame if its shown view wants it or it has tabs. Call it
+ * after either changes. */
+void frame_update_decorated(struct frame *frame);
 void frame_set_focused(struct frame *frame, bool focused);
 /* Show the theme's Attention look, for a window that wants attention. */
 void frame_set_attention(struct frame *frame, bool attention);

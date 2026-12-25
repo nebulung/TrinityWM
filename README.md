@@ -30,6 +30,9 @@ allows "or later", keeping their notices and marking changes. See
 - Close, Maximize, Minimize, Shade, Menu, Sticky and Above buttons, each
   with hover, pressed, unfocused and toggled pictures, or one strip.
   Releasing outside a button cancels.
+- Tabs, as in PekWM: a frame holds several windows, which share its place
+  and state. Mark and attach, tag a frame to catch new windows, drag tabs
+  between frames with the middle button, detach or split.
 - Shortcuts, Mod+drag, the terminal and the theme are set in
   `~/.config/trinitywm/trinitywm.conf` (see `config/trinitywm.conf`).
 - Themes are folders with a `theme.conf` and PNGs. A missing or broken

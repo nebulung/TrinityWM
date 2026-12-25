@@ -14,6 +14,7 @@ enum arg_kind {
 	ARG_NONE,
 	ARG_COMMAND, /* the rest of the action, required */
 	ARG_DIR,     /* optional: both (the default), horizontal or vertical */
+	ARG_NUMBER,  /* optional whole number, 1 if left out */
 };
 
 #define IN_ALL (ACTION_IN_KEY | ACTION_IN_MOUSE | ACTION_IN_MENU | ACTION_IN_CTL)
@@ -55,6 +56,21 @@ static const struct {
 	{"SendToTopLayer", ACTION_SENDTOTOPLAYER, ARG_NONE, IN_ALL},
 	{"SendToNormalLayer", ACTION_SENDTONORMALLAYER, ARG_NONE, IN_ALL},
 	{"SendToBottomLayer", ACTION_SENDTOBOTTOMLAYER, ARG_NONE, IN_ALL},
+	/* Tabs, with PekWM's names. */
+	{"ActivateClientRel", ACTION_ACTIVATECLIENTREL, ARG_NUMBER, IN_ALL},
+	{"ActivateClientNum", ACTION_ACTIVATECLIENTNUM, ARG_NUMBER, IN_ALL},
+	{"MoveClientRel", ACTION_MOVECLIENTREL, ARG_NUMBER, IN_ALL},
+	{"Detach",      ACTION_DETACH,      ARG_NONE,    IN_ALL},
+	{"DetachSplitHorz", ACTION_DETACHSPLITHORZ, ARG_NONE, IN_ALL},
+	{"DetachSplitVert", ACTION_DETACHSPLITVERT, ARG_NONE, IN_ALL},
+	{"ToggleMarked", ACTION_TOGGLEMARKED, ARG_NONE,  IN_ALL},
+	{"AttachMarked", ACTION_ATTACHMARKED, ARG_NONE,  IN_ALL},
+	{"ToggleTagged", ACTION_TOGGLETAGGED, ARG_NONE,  IN_ALL},
+	{"AttachClientInNextFrame", ACTION_ATTACHCLIENTINNEXTFRAME, ARG_NONE,
+		IN_ALL},
+	{"AttachClientInPrevFrame", ACTION_ATTACHCLIENTINPREVFRAME, ARG_NONE,
+		IN_ALL},
+	{"GroupingDrag", ACTION_GROUPINGDRAG, ARG_NONE,  ACTION_IN_MOUSE},
 };
 
 /* Other spellings: PekWM's, and the names TrinityWM used before. */
@@ -90,6 +106,15 @@ static const char *where_name(enum action_where where) {
 	case ACTION_IN_CTL:   return "trinitywm-ctl";
 	}
 	return "here";
+}
+
+static enum arg_kind arg_kind(enum action_type type) {
+	for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); i++) {
+		if (actions[i].type == type) {
+			return actions[i].arg;
+		}
+	}
+	return ARG_NONE;
 }
 
 const char *action_name(enum action_type type) {
@@ -296,6 +321,19 @@ static bool parse_plain(struct parse *p, struct action_list *out,
 				.value = value });
 			return true;
 		}
+		if (actions[i].arg == ARG_NUMBER) {
+			char num[16], *stop;
+			snprintf(num, sizeof(num), "%.*s", (int)(end - arg), arg);
+			long value = arg == end ? 1 : strtol(num, &stop, 10);
+			if (arg != end && (*stop || end - arg >= (long)sizeof(num) ||
+					value < -1000 || value > 1000)) {
+				return fail(p, "%s takes a whole number, not \"%.*s\"",
+					actions[i].name, (int)(end - arg), arg);
+			}
+			push(out, (struct action){ .type = actions[i].type,
+				.value = (int)value });
+			return true;
+		}
 		if (arg == end) {
 			return fail(p, "%s needs a command after it", actions[i].name);
 		}
@@ -327,6 +365,9 @@ static const struct {
 	{"shaded", QUERY_SHADED, false},
 	{"omnipresent", QUERY_OMNIPRESENT, false},
 	{"fullscreen", QUERY_FULLSCREEN, false},
+	{"marked", QUERY_MARKED, false},
+	{"tagged", QUERY_TAGGED, false},
+	{"tabbed", QUERY_TABBED, false},
 };
 
 static const char *const planned_queries[] = {
@@ -569,6 +610,12 @@ static bool test_one(const struct action_query *q,
 		return w->omnipresent;
 	case QUERY_FULLSCREEN:
 		return w->fullscreen;
+	case QUERY_MARKED:
+		return w->marked;
+	case QUERY_TAGGED:
+		return w->tagged;
+	case QUERY_TABBED:
+		return w->tabbed;
 	}
 	return false;
 }
@@ -610,9 +657,12 @@ static void put_list(struct out *o, const struct action_list *list) {
 		if (a->arg) {
 			put(o, " %s", a->arg);
 		}
-		if (a->value == ACTION_DIR_HORIZONTAL) {
+		enum arg_kind kind = arg_kind(a->type);
+		if (kind == ARG_NUMBER && a->value != 1) {
+			put(o, " %d", a->value);
+		} else if (kind == ARG_DIR && a->value == ACTION_DIR_HORIZONTAL) {
 			put(o, " horizontal");
-		} else if (a->value == ACTION_DIR_VERTICAL) {
+		} else if (kind == ARG_DIR && a->value == ACTION_DIR_VERTICAL) {
 			put(o, " vertical");
 		}
 		if (!a->then) {

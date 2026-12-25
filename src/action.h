@@ -12,7 +12,8 @@
  *   ForEach { If app_id=foot { Focus; Stop } }; Terminal
  * Conditions are separated by spaces and must all hold; ! turns one round.
  * focused, decorated, maximized, maximizedhorizontal, maximizedvertical,
- * iconified, shaded, omnipresent and fullscreen are yes or no; app_id= and
+ * iconified, shaded, omnipresent, fullscreen, marked, tagged and tabbed
+ * are yes or no; app_id= and
  * title= take a pattern
  * with * and ?, capitals ignored, quoted if it holds spaces. ForEach runs
  * its { } on every window that meets its conditions, and Else on the rest.
@@ -59,6 +60,18 @@ enum action_type {
 	ACTION_SENDTOTOPLAYER,
 	ACTION_SENDTONORMALLAYER,
 	ACTION_SENDTOBOTTOMLAYER,
+	ACTION_ACTIVATECLIENTREL,  /* value: tabs to the right, < 0 left */
+	ACTION_ACTIVATECLIENTNUM,  /* value: the tab's place, from 1 */
+	ACTION_MOVECLIENTREL,      /* value: places to move the tab right */
+	ACTION_DETACH,             /* the tab into a frame of its own */
+	ACTION_DETACHSPLITHORZ,    /* ... taking the right half of the frame */
+	ACTION_DETACHSPLITVERT,    /* ... taking the bottom half */
+	ACTION_TOGGLEMARKED,
+	ACTION_ATTACHMARKED,       /* the marked windows join this frame */
+	ACTION_TOGGLETAGGED,       /* new windows join this frame */
+	ACTION_ATTACHCLIENTINNEXTFRAME,
+	ACTION_ATTACHCLIENTINPREVFRAME,
+	ACTION_GROUPINGDRAG,       /* drag a tab onto another frame, or off */
 };
 
 /* The axes Maximize and its kin work on. */
@@ -80,6 +93,9 @@ enum action_query_type {
 	QUERY_SHADED,
 	QUERY_OMNIPRESENT,
 	QUERY_FULLSCREEN,
+	QUERY_MARKED,
+	QUERY_TAGGED,               /* its frame takes new windows */
+	QUERY_TABBED,               /* its frame holds more than one */
 };
 
 struct action_query {
@@ -93,6 +109,7 @@ struct action_window {
 	bool focused, decorated;
 	bool maximized_horizontal, maximized_vertical;
 	bool iconified, shaded, omnipresent, fullscreen;
+	bool marked, tagged, tabbed;
 	const char *app_id, *title; /* may be NULL */
 };
 
@@ -109,7 +126,7 @@ struct action_list;
 struct action {
 	enum action_type type;
 	char *arg; /* NULL when the action takes none */
-	int value; /* Maximize and its kin: enum action_dir */
+	int value; /* Maximize and its kin: enum action_dir; tabs: a number */
 	/* If and ForEach: */
 	struct action_query *queries;
 	size_t nqueries;

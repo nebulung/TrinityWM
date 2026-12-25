@@ -491,7 +491,7 @@ static const char defaults[] =
 	"  Titlebar {\n"
 	"    Press { Left = \"Focus; Raise\"  Middle = \"Focus; Raise\"\n"
 	"            Right = \"Focus; Raise\" }\n"
-	"    Drag  { Left = \"Move\" }\n"
+	"    Drag  { Left = \"Move\"  Middle = \"GroupingDrag\" }\n"
 	"    DoubleClick { Left = \"ToggleMaximize\" }\n"
 	"  }\n"
 	"  Top    { Press { Left = \"Focus; Raise\" } Drag { Left = \"Resize\" } }\n"

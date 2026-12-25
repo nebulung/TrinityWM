@@ -45,8 +45,11 @@ struct view {
 	unsigned int id;                   /* for trinitywm-ctl; never reused */
 	struct wl_list link;               /* server->views, front first */
 	struct frame *frame;               /* holds this view */
+	struct wl_list tab_link;           /* frame->views, in tab order */
 	struct wlr_scene_tree *content;    /* the app's own surfaces */
 	bool mapped;
+	bool decorated;                    /* the app wants TrinityWM's frame */
+	bool marked;                       /* for AttachMarked */
 };
 
 #endif

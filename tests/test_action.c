@@ -78,6 +78,15 @@ static void test_if(void) {
 	RT("Iconify foo", K, "ERR: Iconify takes nothing after it");
 	RT("If !shaded maximizedvertical { ToggleShade }", K,
 		"If !shaded maximizedvertical { ToggleShade }");
+	RT("ActivateClientRel", K, "ActivateClientRel");
+	RT("ActivateClientRel -1", K, "ActivateClientRel -1");
+	RT("activateclientnum 3", K, "ActivateClientNum 3");
+	RT("MoveClientRel x", K, "ERR: MoveClientRel takes a whole number, "
+		"not \"x\"");
+	RT("MoveClientRel 2x", K, "ERR: MoveClientRel takes a whole number, "
+		"not \"2x\"");
+	RT("GroupingDrag", K, "ERR: GroupingDrag can't be used in a key binding");
+	RT("If tabbed !marked { Detach }", K, "If tabbed !marked { Detach }");
 
 	/* Testing windows. */
 	struct action_list list;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _POSIX_C_SOURCE 200809L
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pango/pangocairo.h>
@@ -13,14 +14,14 @@
 
 /* ---- Title text ---------------------------------------------------------- */
 
-/* Draw the title between the theme's Title Left and Right, shortened with
- * "..." if it doesn't fit. Returns where the text ends, so a titlebar with
- * Width = "Title" can hug it. With draw false, only measures. */
+/* Draw the title between left and right, normally the theme's Title Left
+ * and Right, shortened with "..." if it doesn't fit. Returns where the text
+ * ends, so a titlebar with Width = "Title" can hug it. With draw false, only
+ * measures. */
 static double draw_title(cairo_t *cr, const struct theme *theme,
-		const char *title, int width, const struct theme_colour *colour,
-		bool draw) {
-	double left = theme->title.left;
-	double room = width - theme->title.left - theme->title.right;
+		const char *title, double left, double right,
+		const struct theme_colour *colour, bool draw) {
+	double room = right - left;
 	if (room <= 0 || !title || !title[0]) {
 		return left;
 	}
@@ -62,6 +63,64 @@ struct theme_box frame_border(const struct frame *frame) {
 		return (struct theme_box){0, 0, 0, 0};
 	}
 	return frame->theme->border;
+}
+
+static void frame_set_decorated(struct frame *frame, bool decorated);
+
+/* ---- Tabs ---------------------------------------------------------------- */
+
+int frame_count_views(const struct frame *frame) {
+	return wl_list_length(&frame->views);
+}
+
+struct view *frame_view_rel(const struct frame *frame, struct view *view,
+		int n) {
+	int count = frame_count_views(frame);
+	if (count == 0) {
+		return NULL;
+	}
+	n %= count;
+	if (n < 0) {
+		n += count;
+	}
+	struct wl_list *link = &view->tab_link;
+	while (n-- > 0) {
+		link = link->next;
+		if (link == &frame->views) {
+			link = link->next;
+		}
+	}
+	return wl_container_of(link, view, tab_link);
+}
+
+/* Where tab i of n starts, along the titlebar. The tabs split the room
+ * between Title Left and Right evenly; the first and last stretch out to
+ * the titlebar's own ends. */
+static double tab_edge(const struct frame *frame, int i, int n, int width,
+		int bar_w) {
+	const struct theme *t = frame->theme;
+	if (i <= 0) {
+		return t->titlebar.left;
+	}
+	if (i >= n) {
+		return t->titlebar.left + bar_w;
+	}
+	double left = t->title.left, right = width - t->title.right;
+	return left + (right - left) * i / n;
+}
+
+/* The tab at x along the titlebar. */
+static struct view *tab_at(const struct frame *frame, double x) {
+	int n = frame_count_views(frame), i = 0;
+	struct view *view;
+	wl_list_for_each(view, &frame->views, tab_link) {
+		if (x < tab_edge(frame, i + 1, n, frame->drawn_width,
+				frame->titlebar_width)) {
+			return view;
+		}
+		i++;
+	}
+	return frame->view;
 }
 
 /* The whole frame's size for the view's current size. */
@@ -127,6 +186,9 @@ static cairo_surface_t *picture_for(const struct frame *frame,
 }
 
 static void redraw(struct frame *frame) {
+	if (!frame->view) {
+		return;
+	}
 	int width, height;
 	outer_size(frame, &width, &height);
 	if (!frame->decorated || frame->fullscreen || width <= 0 ||
@@ -146,11 +208,23 @@ static void redraw(struct frame *frame) {
 	if (!title) {
 		title = "";
 	}
+	/* Every tab's title and which tab is shown, to tell when to redraw. */
+	int ntabs = frame_count_views(frame);
+	char *key = NULL;
+	size_t key_len = 0;
+	FILE *f = open_memstream(&key, &key_len);
+	struct view *v;
+	wl_list_for_each(v, &frame->views, tab_link) {
+		const char *t = v->impl->get_title(v);
+		fprintf(f, "%s%s\x1f", v == frame->view ? "\x01" : "", t ? t : "");
+	}
+	fclose(f);
 	if (frame->drawn && width == frame->drawn_width &&
 			height == frame->drawn_height &&
 			frame->focused == frame->drawn_focused &&
 			frame->attention == frame->drawn_attention &&
-			strcmp(title, frame->drawn_title) == 0) {
+			strcmp(key, frame->drawn_title) == 0) {
+		free(key);
 		set_drawn_parts_enabled(frame, true);
 		return;
 	}
@@ -178,8 +252,11 @@ static void redraw(struct frame *frame) {
 	const struct theme_picture *tp = &theme->titlebar.picture;
 	int bar_x = theme->titlebar.left;
 	int bar_w = width - theme->titlebar.left - theme->titlebar.right;
-	if (theme->titlebar.fit_title) {
-		double end = draw_title(cr, theme, title, width, colour, false);
+	double text_left = theme->title.left;
+	double text_right = width - theme->title.right;
+	if (theme->titlebar.fit_title && ntabs == 1) {
+		double end = draw_title(cr, theme, title, text_left, text_right,
+			colour, false);
 		int fitted = ceil(end + (tp->focused ? tp->slice.right : 6)) - bar_x;
 		if (fitted < bar_w) {
 			bar_w = fitted;
@@ -187,13 +264,45 @@ static void redraw(struct frame *frame) {
 	}
 	frame->titlebar_width = bar_w > 0 ? bar_w : 0;
 	/* Optional titlebar pictures, laid over the frame. */
-	if (tp->focused && bar_w > 0) {
+	if (ntabs == 1 && tp->focused && bar_w > 0) {
 		n += parts_nine_slice(parts + n, picture_for(frame, tp),
 			theme->image_scale, tp->slice, tp->fill, bar_x,
 			theme->titlebar.top, bar_w, theme->titlebar.height);
 	}
 	parts_draw(cr, parts, n, theme->image_scale);
-	draw_title(cr, theme, title, width, colour, true);
+	if (ntabs == 1) {
+		draw_title(cr, theme, title, text_left, text_right, colour, true);
+	} else if (bar_w > 0) {
+		/* Each tab is a titlebar of its own. The shown one looks as the
+		 * frame does; the others look unfocused. */
+		int i = 0;
+		wl_list_for_each(v, &frame->views, tab_link) {
+			bool shown = v == frame->view;
+			double x0 = tab_edge(frame, i, ntabs, width, bar_w);
+			double x1 = tab_edge(frame, i + 1, ntabs, width, bar_w);
+			if (tp->focused) {
+				struct part tab[9];
+				size_t k = parts_nine_slice(tab, shown ? picture_for(frame, tp)
+					: tp->unfocused, theme->image_scale, tp->slice, tp->fill,
+					round(x0), theme->titlebar.top,
+					round(x1) - round(x0), theme->titlebar.height);
+				parts_draw(cr, tab, k, theme->image_scale);
+			} else if (i > 0) {
+				/* No picture: a thin line between tabs. */
+				const struct theme_colour *c = &theme->title.unfocused;
+				cairo_set_source_rgba(cr, c->r, c->g, c->b, c->a * 0.5);
+				cairo_rectangle(cr, round(x0), theme->titlebar.top + 3, 1,
+					theme->titlebar.height - 6);
+				cairo_fill(cr);
+			}
+			const char *t = v->impl->get_title(v);
+			draw_title(cr, theme, t ? t : "",
+				i == 0 ? text_left : x0 + 6,
+				i == ntabs - 1 ? text_right : x1 - 6,
+				shown ? colour : &theme->title.unfocused, true);
+			i++;
+		}
+	}
 	cairo_destroy(cr);
 
 	struct wlr_buffer *buffer = buffer_from_cairo(surface);
@@ -211,7 +320,7 @@ static void redraw(struct frame *frame) {
 	frame->drawn_focused = frame->focused;
 	frame->drawn_attention = frame->attention;
 	free(frame->drawn_title);
-	frame->drawn_title = strdup(title);
+	frame->drawn_title = key;
 }
 
 /* ---- Hit testing --------------------------------------------------------- */
@@ -276,7 +385,7 @@ static uint32_t resize_edges_at(const struct frame *frame, double x, double y) {
 }
 
 static struct frame_hit hit_local(const struct frame *frame, double x, double y) {
-	struct frame_hit hit = {FRAME_PART_NONE, 0};
+	struct frame_hit hit = {FRAME_PART_NONE, 0, 0, NULL};
 	const struct theme *t = frame->theme;
 	if (!frame->decorated || frame->fullscreen || !frame->drawn ||
 			x < 0 || y < 0 ||
@@ -303,6 +412,7 @@ static struct frame_hit hit_local(const struct frame *frame, double x, double y)
 		frame->titlebar_width, t->titlebar.height};
 	if (wlr_box_contains_point(&bar, x, y)) {
 		hit.part = FRAME_PART_TITLEBAR;
+		hit.tab = tab_at(frame, x);
 		return hit;
 	}
 	int opacity = opacity_at(frame, x, y);
@@ -363,6 +473,7 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 	frame->theme = theme;
 	frame->scale = 1;
 	frame->layer = FRAME_LAYER_NORMAL;
+	wl_list_init(&frame->views);
 	frame->tree = wlr_scene_tree_create(parent);
 	frame->tree->node.data = frame;
 	frame->image = wlr_scene_buffer_create(frame->tree, NULL);
@@ -370,8 +481,68 @@ struct frame *frame_create(struct wlr_scene_tree *parent, struct view *view,
 	frame->image->point_accepts_input = image_accepts_input;
 	wlr_scene_node_set_enabled(&frame->image->node, false);
 	create_buttons(frame);
-	view->frame = frame;
+	if (view) {
+		frame_add_view(frame, view, NULL);
+	}
 	return frame;
+}
+
+void frame_add_view(struct frame *frame, struct view *view,
+		struct view *after) {
+	view->frame = frame;
+	wl_list_insert(after ? &after->tab_link : frame->views.prev,
+		&view->tab_link);
+	if (view->content) {
+		wlr_scene_node_reparent(&view->content->node, frame->tree);
+		/* Below the buttons, which may overlap it. */
+		wlr_scene_node_place_above(&view->content->node, &frame->image->node);
+	}
+	frame_show_view(frame, view);
+	frame_update_decorated(frame);
+}
+
+void frame_remove_view(struct frame *frame, struct view *view) {
+	if (frame->view == view) {
+		struct view *next = frame_view_rel(frame, view, 1);
+		frame->view = next != view ? next : NULL;
+	}
+	wl_list_remove(&view->tab_link);
+	wl_list_init(&view->tab_link);
+	if (frame->view) {
+		frame_show_view(frame, frame->view);
+		frame_update_decorated(frame);
+	}
+}
+
+void frame_move_view(struct frame *frame, struct view *view,
+		struct view *target) {
+	if (view == target) {
+		return;
+	}
+	bool before = false;
+	struct view *v;
+	wl_list_for_each(v, &frame->views, tab_link) {
+		if (v == view || v == target) {
+			before = v == view;
+			break;
+		}
+	}
+	wl_list_remove(&view->tab_link);
+	wl_list_insert(before ? &target->tab_link : target->tab_link.prev,
+		&view->tab_link);
+	frame_update(frame);
+}
+
+void frame_show_view(struct frame *frame, struct view *view) {
+	frame->view = view;
+	frame_update(frame);
+}
+
+void frame_update_decorated(struct frame *frame) {
+	if (frame->view) {
+		frame_set_decorated(frame, frame->view->decorated ||
+			frame_count_views(frame) > 1);
+	}
 }
 
 void frame_set_theme(struct frame *frame, const struct theme *theme) {
@@ -399,19 +570,26 @@ void frame_destroy(struct frame *frame) {
 }
 
 void frame_update(struct frame *frame) {
-	struct wlr_box geo;
-	frame->view->impl->get_geometry(frame->view, &geo);
+	if (!frame->view) {
+		return;
+	}
 	struct theme_box b = frame_border(frame);
-	if (frame->view->content) {
-		wlr_scene_node_set_position(&frame->view->content->node,
+	struct view *view;
+	wl_list_for_each(view, &frame->views, tab_link) {
+		if (!view->content) {
+			continue;
+		}
+		struct wlr_box geo;
+		view->impl->get_geometry(view, &geo);
+		wlr_scene_node_set_position(&view->content->node,
 			b.left - geo.x, b.top - geo.y);
-		wlr_scene_node_set_enabled(&frame->view->content->node,
-			!frame->shaded);
+		wlr_scene_node_set_enabled(&view->content->node,
+			view == frame->view && !frame->shaded);
 	}
 	redraw(frame);
 }
 
-void frame_set_decorated(struct frame *frame, bool decorated) {
+static void frame_set_decorated(struct frame *frame, bool decorated) {
 	if (frame->decorated == decorated) {
 		return;
 	}
