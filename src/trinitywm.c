@@ -59,6 +59,7 @@
 #include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/types/wlr_xdg_activation_v1.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
@@ -114,6 +115,11 @@ struct trinitywm_server {
 	struct wl_listener new_xdg_decoration;
 	struct wlr_server_decoration_manager *kde_decoration_mgr;
 	struct wl_listener new_kde_decoration;
+
+	/* xdg-activation: apps asking to be focused, e.g. a link opening in a
+	 * browser that is already running. */
+	struct wlr_xdg_activation_v1 *xdg_activation;
+	struct wl_listener request_activate;
 
 	struct theme *theme;
 
@@ -313,6 +319,8 @@ static void focus_view(struct view *view) {
 		}
 	}
 	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(seat);
+	/* Being focused answers a request for attention. */
+	frame_set_attention(view->frame, false);
 	/* To the front of the focus order. Raising is separate. */
 	wl_list_remove(&view->link);
 	wl_list_insert(&server->views, &view->link);
@@ -3198,6 +3206,51 @@ static void server_new_xdg_decoration(struct wl_listener *listener, void *data) 
 	xdg_view_update_decoration(xv);
 }
 
+/* Whether to grant an activation request. The token must come from a real
+ * input event, from the app that has focus or one in the same family as the
+ * window, so an app can't take focus on its own. Refused, the window asks
+ * for attention instead. (Openbox's focus-stealing rules, adapted.) */
+static bool activation_allowed(struct view *view,
+		struct wlr_xdg_activation_token_v1 *token) {
+	struct view *focused = focused_view(view->server);
+	if (focused == NULL) {
+		return true;
+	}
+	if (token->seat == NULL) {
+		return false;
+	}
+	if (view_root(view) == view_root(focused)) {
+		return true;
+	}
+	if (token->surface == NULL) {
+		return false;
+	}
+	struct wlr_surface *fs = focused->impl->surface(focused);
+	return wl_resource_get_client(token->surface->resource) ==
+		wl_resource_get_client(fs->resource);
+}
+
+static void server_request_activate(struct wl_listener *listener,
+		void *data) {
+	struct trinitywm_server *server =
+		wl_container_of(listener, server, request_activate);
+	struct wlr_xdg_activation_v1_request_activate_event *event = data;
+	struct xdg_view *xv = xdg_view_from_surface(
+		wlr_xdg_surface_try_from_wlr_surface(event->surface));
+	if (xv == NULL || !xv->view.mapped) {
+		return;
+	}
+	struct view *view = &xv->view;
+	if (view == focused_view(server)) {
+		return;
+	}
+	if (activation_allowed(view, event->token)) {
+		focus_raise(view);
+	} else {
+		frame_set_attention(view->frame, true);
+	}
+}
+
 static void server_new_kde_decoration(struct wl_listener *listener, void *data) {
 	struct wlr_server_decoration *decoration = data;
 	struct xdg_view *xv = xdg_view_from_surface(
@@ -3882,6 +3935,10 @@ int main(int argc, char *argv[]) {
 	server.new_xdg_decoration.notify = server_new_xdg_decoration;
 	wl_signal_add(&server.xdg_decoration_mgr->events.new_toplevel_decoration,
 		&server.new_xdg_decoration);
+	server.xdg_activation = wlr_xdg_activation_v1_create(server.wl_display);
+	server.request_activate.notify = server_request_activate;
+	wl_signal_add(&server.xdg_activation->events.request_activate,
+		&server.request_activate);
 	server.kde_decoration_mgr =
 		wlr_server_decoration_manager_create(server.wl_display);
 	wlr_server_decoration_manager_set_default_mode(server.kde_decoration_mgr,
