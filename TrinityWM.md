@@ -12,7 +12,7 @@ on wlroots, in C.
 
 ## What it is
 
-An independent successor to three X11 projects, combining:
+A successor to three X11 projects, combining:
 
 - **PekWM**, the soul: config format feel, autoproperties, keybindings,
   grouping/tabbing, pixmap themes.
@@ -21,17 +21,14 @@ An independent successor to three X11 projects, combining:
 - **Openbox**, the wisdom: mature stacking behaviour and, later, support
   for Openbox themes (themerc + XBM masks).
 
-It is NOT a fork. Do not copy or closely paraphrase code from PekWM,
-Openbox or Emerald, and don't open their source. Work from their
-documentation, their config and theme formats, and observed behaviour.
-Describe it as an "independent implementation", not "clean-room". Credit
-all three in the README.
-
-The licence is **not yet chosen** — MIT and GPL are both candidates. Ask me
-before adding a LICENSE file or stating a licence in the README; don't
-assume MIT. If you reuse tinywl code rather than only its structure, check
-and note tinywl's own licence. Existing Openbox and Emerald themes have
-their own licences: load them one day, but don't bundle them.
+**Licence and source policy (decided 2026-12-25, supersedes the earlier
+independent-implementation rule): TrinityWM is GPL-2.0.** PekWM, Openbox and
+Emerald are all GPL-2.0 family, so their source may be opened, studied and
+adapted where it helps make the best window manager possible. Keep original
+copyright notices on adapted code and mark changes, per GPL-2.0. Add the
+GPL-2.0 LICENSE file. Credit all three in the README. Existing Openbox and
+Emerald themes have their own licences: load them one day, but don't bundle
+them. The unlicensed "Emerald Theme/" artwork folder is never committed.
 
 ## Before writing any code
 

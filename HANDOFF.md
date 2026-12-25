@@ -7,7 +7,7 @@ applies in full; this file records what has been decided since.
 ## Where things stand
 
 The design for milestone one is approved. No compositor code exists, nothing
-has been built, and this folder is not a git repository yet.
+has been built. This repo (github.com/nebulung/TrinityWM) is the source of truth.
 
 | File | What it is | Status |
 |---|---|---|
@@ -38,7 +38,7 @@ has been built, and this folder is not a git repository yet.
 
 ## Still open: ask, don't assume
 
-- **Licence:** not chosen. Don't add a LICENSE file or name one.
+- **Licence:** GPL-2.0, decided 2026-12-25. PekWM/Openbox/Emerald source may be studied and adapted; keep copyright notices, mark changes. Add LICENSE. This supersedes the brief's earlier independent-implementation wording where they differ.
 - **Nested Mod key:** `NestedModifier = "Alt"` is an untested placeholder, and
   Cinnamon may use Alt+drag itself. Test before relying on it.
 - **Test apps:** `foot` is proposed as the terminal, not yet installed or
