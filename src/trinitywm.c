@@ -1282,7 +1282,30 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 
 static void log_conf_warning(void *data, const char *name, int line,
 		const char *msg) {
-	wlr_log(WLR_ERROR, "%s:%d: %s", name, line, msg);
+	if (line > 0) {
+		wlr_log(WLR_ERROR, "%s:%d: %s", name, line, msg);
+	} else {
+		wlr_log(WLR_ERROR, "%s: %s", name, msg);
+	}
+}
+
+/* Load the theme named in the settings: from ~/.config/trinitywm/themes/
+ * first, then the themes in this source tree, then the installed ones. */
+static struct theme *load_theme(const char *name) {
+	char user[4096];
+	const char *xdg = getenv("XDG_CONFIG_HOME");
+	const char *home = getenv("HOME");
+	if (xdg && xdg[0]) {
+		snprintf(user, sizeof(user), "%s/trinitywm/themes", xdg);
+	} else {
+		snprintf(user, sizeof(user), "%s/.config/trinitywm/themes",
+			home ? home : "");
+	}
+	const char *dirs[] = {user, TRINITYWM_SOURCE_THEMES,
+		TRINITYWM_INSTALLED_THEMES, NULL};
+	struct theme *theme = theme_load(name, dirs, log_conf_warning, NULL);
+	wlr_log(WLR_INFO, "Theme: %s", theme->name);
+	return theme;
 }
 
 /* Read the settings from path, or from ~/.config/trinitywm/trinitywm.conf.
@@ -1345,7 +1368,7 @@ int main(int argc, char *argv[]) {
 
 	struct trinitywm_server server = {0};
 	load_settings(&server.settings, config_path);
-	server.theme = theme_builtin();
+	server.theme = load_theme(server.settings.theme);
 	/* The Wayland display is managed by libwayland. It handles accepting
 	 * clients from the Unix socket, manging Wayland globals, and so on. */
 	server.wl_display = wl_display_create();

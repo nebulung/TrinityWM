@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* Tests for the theme loader: the example theme, missing and broken
+ * pictures, and broken theme.conf files. Argument: the Reliquary folder. */
+#define _POSIX_C_SOURCE 200809L
+#include "../src/theme.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int failures;
+static int warnings;
+static char last_warning[512];
+
+static void count_warn(void *data, const char *name, int line, const char *msg) {
+	warnings++;
+	snprintf(last_warning, sizeof(last_warning), "%d: %s", line, msg);
+	if (getenv("VERBOSE")) {
+		fprintf(stderr, "  (warning) %s:%d: %s\n", name, line, msg);
+	}
+}
+
+#define CHECK(cond) do { \
+	if (!(cond)) { \
+		fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+		failures++; \
+	} \
+} while (0)
+
+static const char *reliquary;
+static char tmp[256];
+
+static void copy_file(const char *from, const char *to) {
+	FILE *in = fopen(from, "rb"), *out = fopen(to, "wb");
+	char buf[8192];
+	size_t n;
+	while (in && out && (n = fread(buf, 1, sizeof(buf), in)) > 0) {
+		fwrite(buf, 1, n, out);
+	}
+	if (in) {
+		fclose(in);
+	}
+	if (out) {
+		fclose(out);
+	}
+}
+
+static const char *const files[] = {"theme.conf", "frame-focused.png",
+	"frame-unfocused.png", "close-normal.png", "close-unfocused.png",
+	"close-hover.png", "close-pressed.png", NULL};
+
+/* A fresh copy of Reliquary in tmp. */
+static void fresh_copy(void) {
+	for (int i = 0; files[i]; i++) {
+		char from[512], to[512];
+		snprintf(from, sizeof(from), "%s/%s", reliquary, files[i]);
+		snprintf(to, sizeof(to), "%s/%s", tmp, files[i]);
+		copy_file(from, to);
+	}
+}
+
+static struct theme *load(const char *dir) {
+	warnings = 0;
+	last_warning[0] = 0;
+	return theme_load_dir(dir, count_warn, NULL);
+}
+
+static void test_reliquary(void) {
+	struct theme *t = load(reliquary);
+	CHECK(warnings == 0);
+	CHECK(strcmp(t->name, "Reliquary") == 0);
+	CHECK(t->image_scale == 2);
+	CHECK(t->border.left == 44 && t->border.top == 70 &&
+		t->border.right == 19 && t->border.bottom == 45);
+	CHECK(t->frame.slice.left == 64 && t->frame.slice.bottom == 84);
+	CHECK(t->frame.focused && t->frame.unfocused &&
+		t->frame.focused != t->frame.unfocused);
+	CHECK(t->min_width == 260 && t->min_height == 150);
+	CHECK(t->click_through == 25);
+	CHECK(t->titlebar.left == 44 && t->titlebar.right == 110 &&
+		t->titlebar.top == 45 && t->titlebar.height == 25);
+	CHECK(!t->titlebar.fit_title && !t->titlebar.picture.focused);
+	CHECK(t->title.left == 58 && t->title.right == 120 &&
+		t->title.middle == 55 && t->title.align == THEME_ALIGN_LEFT);
+	CHECK(strstr(t->title.font, "P052") != NULL);
+	CHECK(t->title.focused.r > 0.94 && t->title.focused.r < 0.96);
+	CHECK(t->close.shown && !t->close.from_right && t->close.x == 19 &&
+		t->close.y == 43 && t->close.width == 20 && t->close.height == 20);
+	for (int i = 0; i < THEME_BUTTON_STATES; i++) {
+		CHECK(t->close.image[i] != NULL);
+	}
+	CHECK(t->resize.sides.top == 40 && t->resize.inside.bottom == 9 &&
+		t->resize.corner == 16);
+	theme_destroy(t);
+}
+
+/* Deleting any one picture must never crash, and must fall back. */
+static void test_missing_pictures(void) {
+	for (int i = 1; files[i]; i++) {
+		fresh_copy();
+		char path[512];
+		snprintf(path, sizeof(path), "%s/%s", tmp, files[i]);
+		unlink(path);
+		struct theme *t = load(tmp);
+		/* One for the missing file, and one more when it was the one
+		 * picture something can't do without. */
+		CHECK(warnings == (i == 1 || i == 3 ? 2 : 1));
+		CHECK(t->frame.focused && t->frame.unfocused);
+		for (int s = 0; s < THEME_BUTTON_STATES; s++) {
+			CHECK(!t->close.shown || t->close.image[s]);
+		}
+		if (i == 1) {
+			/* No focused frame: the plain built-in frame and layout. */
+			CHECK(t->border.top == 26 && t->close.shown);
+		} else {
+			CHECK(t->border.top == 70);
+		}
+		theme_destroy(t);
+	}
+}
+
+/* A file that isn't a PNG is a warning, not a crash. */
+static void test_broken_picture(void) {
+	fresh_copy();
+	char path[512];
+	snprintf(path, sizeof(path), "%s/close-hover.png", tmp);
+	FILE *f = fopen(path, "w");
+	fputs("not a picture", f);
+	fclose(f);
+	struct theme *t = load(tmp);
+	CHECK(warnings == 1);
+	CHECK(t->close.image[THEME_BUTTON_HOVER] ==
+		t->close.image[THEME_BUTTON_NORMAL]);
+	theme_destroy(t);
+}
+
+static void write_conf(const char *text) {
+	char path[512];
+	snprintf(path, sizeof(path), "%s/theme.conf", tmp);
+	FILE *f = fopen(path, "w");
+	fputs(text, f);
+	fclose(f);
+}
+
+static void test_broken_conf(void) {
+	fresh_copy();
+	write_conf(
+		"Theme { Name = \"Broken\" }\n"
+		"Frame {\n"
+		"    Focused = \"frame-focused.png\"\n"
+		"    ImageScale = \"2\"\n"
+		"    Border = \"1 2 3\"\n"              /* line 5: too few */
+		"    Slice = \"999 999 999 999\"\n"     /* line 6: too big */
+		"    Wibble = \"1\"\n"                  /* line 7: unknown */
+		"}\n"
+		"Title { Align = \"Sideways\"\n"        /* line 9 */
+		"        Focused = \"red\" }\n"         /* line 10 */
+		"Buttons { Close { Size = \"20 20\" Right = \"5\" Top = \"5\" } }\n"
+		"Buttons { Maximize { Size = \"20 20\" } }\n"
+		"Resize { Inside = \"0 0 0 0\" Corner = \"0\" }\n"
+		"Bar { Image = \"bar.png\" }\n");
+	struct theme *t = load(tmp);
+	/* Border, Slice, Wibble, Align, Focused colour, Maximize, Close's
+	 * missing Normal picture. The Bar section is quietly skipped. */
+	CHECK(warnings == 7);
+	CHECK(strcmp(t->name, "Broken") == 0);
+	CHECK(t->title.align == THEME_ALIGN_LEFT);
+	CHECK(t->frame.slice.left == 111); /* cut in half: 222 / 2 */
+	CHECK(t->close.shown && t->close.from_right && t->close.x == 5);
+	CHECK(t->close.image[THEME_BUTTON_HOVER] != NULL);
+	CHECK(t->resize.inside.left == THEME_MIN_GRAB);
+	CHECK(t->resize.corner == 2 * THEME_MIN_GRAB);
+	theme_destroy(t);
+
+	write_conf("this is { not a theme");
+	t = load(tmp);
+	CHECK(warnings > 0);
+	CHECK(t->border.top == 26);
+	theme_destroy(t);
+}
+
+static void test_search(void) {
+	char parent[512];
+	snprintf(parent, sizeof(parent), "%s/..", reliquary);
+	const char *dirs[] = {"/nonexistent", parent, NULL};
+	warnings = 0;
+	struct theme *t = theme_load("reliquary", dirs, count_warn, NULL);
+	CHECK(warnings == 0 && strcmp(t->name, "Reliquary") == 0);
+	theme_destroy(t);
+	t = theme_load("no-such-theme", dirs, count_warn, NULL);
+	CHECK(warnings == 1 && strcmp(t->name, "built-in") == 0);
+	theme_destroy(t);
+	t = theme_load("../etc", dirs, count_warn, NULL);
+	CHECK(warnings == 2 && strcmp(t->name, "built-in") == 0);
+	theme_destroy(t);
+}
+
+int main(int argc, char *argv[]) {
+	if (argc < 2) {
+		fprintf(stderr, "usage: test_theme RELIQUARY_DIR\n");
+		return 2;
+	}
+	reliquary = argv[1];
+	snprintf(tmp, sizeof(tmp), "%s/trinitywm-theme-XXXXXX",
+		getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+	if (!mkdtemp(tmp)) {
+		perror("mkdtemp");
+		return 2;
+	}
+	test_reliquary();
+	test_missing_pictures();
+	test_broken_picture();
+	test_broken_conf();
+	test_search();
+	for (int i = 0; files[i]; i++) {
+		char path[512];
+		snprintf(path, sizeof(path), "%s/%s", tmp, files[i]);
+		unlink(path);
+	}
+	rmdir(tmp);
+	if (failures == 0) {
+		printf("theme: all tests passed\n");
+	}
+	return failures == 0 ? 0 : 1;
+}

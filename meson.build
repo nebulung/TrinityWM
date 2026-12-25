@@ -8,6 +8,15 @@ project('trinitywm', 'c',
 add_project_arguments('-DWLR_USE_UNSTABLE', '-Wno-unused-parameter',
   language: 'c')
 
+# Where themes are found besides ~/.config/trinitywm/themes: this source tree,
+# so a build runs without installing, then the installed copy.
+theme_dir = get_option('prefix') / get_option('datadir') / 'trinitywm/themes'
+add_project_arguments(
+  '-DTRINITYWM_SOURCE_THEMES="@0@"'.format(meson.project_source_root() / 'themes'),
+  '-DTRINITYWM_INSTALLED_THEMES="@0@"'.format(theme_dir),
+  language: 'c')
+install_subdir('themes/reliquary', install_dir: theme_dir)
+
 wlroots = dependency('wlroots', version: ['>=0.17.0', '<0.18.0'])
 wayland_server = dependency('wayland-server')
 xkbcommon = dependency('xkbcommon')
@@ -44,6 +53,11 @@ executable('trinitywm',
 test('conf', executable('test_conf', 'tests/test_conf.c', link_with: conf_lib),
   args: [meson.project_source_root() / 'config/trinitywm.conf',
          meson.project_source_root() / 'themes/reliquary/theme.conf'],
+)
+
+test('theme', executable('test_theme', 'tests/test_theme.c',
+    dependencies: [cairo], link_with: [theme_lib, conf_lib]),
+  args: [meson.project_source_root() / 'themes/reliquary'],
 )
 
 test('settings', executable('test_settings', 'tests/test_settings.c',
