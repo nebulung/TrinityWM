@@ -50,6 +50,7 @@
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_keyboard.h>
+#include <wlr/types/wlr_keyboard_shortcuts_inhibit_v1.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_pointer.h>
@@ -97,6 +98,9 @@ struct trinitywm_server {
 	struct wlr_scene_output_layout *scene_layout;
 	struct wlr_scene_tree *view_tree;    /* windows */
 	struct wlr_scene_tree *overlay_tree; /* popups, above every window */
+	/* Apps such as VMs and remote desktops may ask for every key. */
+	struct wlr_keyboard_shortcuts_inhibit_manager_v1 *inhibit_mgr;
+	struct wl_listener new_inhibitor;
 
 	struct wlr_xdg_shell *xdg_shell;
 	struct wl_listener new_xdg_surface;
@@ -621,11 +625,32 @@ static int chain_timeout(void *data) {
 	return 0;
 }
 
+/* Whether the focused app holds every key, through
+ * keyboard-shortcuts-inhibit. Focusing another window gives them back. */
+static bool shortcuts_inhibited(struct trinitywm_server *server) {
+	struct wlr_surface *focused = server->seat->keyboard_state.focused_surface;
+	struct wlr_keyboard_shortcuts_inhibitor_v1 *inhibitor;
+	wl_list_for_each(inhibitor, &server->inhibit_mgr->inhibitors, link) {
+		if (inhibitor->active && inhibitor->seat == server->seat &&
+				inhibitor->surface == focused) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void handle_new_inhibitor(struct wl_listener *listener, void *data) {
+	wlr_keyboard_shortcuts_inhibitor_v1_activate(data);
+}
+
 /* A key was pressed. Returns true if TrinityWM used it. */
 static bool handle_key_press(struct trinitywm_keyboard *keyboard,
 		uint32_t keycode) {
 	struct trinitywm_server *server = keyboard->server;
 	const struct settings *s = &server->settings;
+	if (server->chain < 0 && shortcuts_inhibited(server)) {
+		return false;
+	}
 	if (server->chain >= 0) {
 		/* The quit key leaves every chain. */
 		uint32_t mods = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard) &
@@ -2161,6 +2186,11 @@ int main(int argc, char *argv[]) {
 	 */
 	server.scene = wlr_scene_create();
 	server.scene_layout = wlr_scene_attach_output_layout(server.scene, server.output_layout);
+	server.inhibit_mgr =
+		wlr_keyboard_shortcuts_inhibit_v1_create(server.wl_display);
+	server.new_inhibitor.notify = handle_new_inhibitor;
+	wl_signal_add(&server.inhibit_mgr->events.new_inhibitor,
+		&server.new_inhibitor);
 	server.view_tree = wlr_scene_tree_create(&server.scene->tree);
 	server.overlay_tree = wlr_scene_tree_create(&server.scene->tree);
 	server.chain_popup = popup_create(server.overlay_tree);
@@ -2299,6 +2329,7 @@ int main(int argc, char *argv[]) {
 		}
 	}
 	ctl_destroy(server.ctl);
+	wl_list_remove(&server.new_inhibitor.link);
 
 	/* Once wl_display_run returns, we destroy all clients then shut down the
 	 * server. */
