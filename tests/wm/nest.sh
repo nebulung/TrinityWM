@@ -6,7 +6,7 @@ export XDG_RUNTIME_DIR=$R ASAN_OPTIONS=detect_leaks=0 WLR_RENDERER=pixman WLR_BA
 Xephyr :$N -screen 1100x800 -resizeable -ac -br -noreset >$R/xephyr 2>&1 & X=$!
 for i in $(seq 50); do [ -S /tmp/.X11-unix/X$N ] && break; sleep .1; done
 export DISPLAY=:$N; python3 -c "from Xlib import display; d=display.Display(); [d.intern_atom(a) for a in ('WM_PROTOCOLS','WM_DELETE_WINDOW','_NET_WM_NAME','UTF8_STRING','WM_CLASS','_VARIABLE_REFRESH')]; d.sync()"
-$B/trinitywm ${CONF:+-c "$CONF"} >$R/log 2>&1 & W=$!
+${PRELOAD:+env LD_PRELOAD="$PRELOAD"} $B/trinitywm ${CONF:+-c "$CONF"} >$R/log 2>&1 & W=$!
 for i in $(seq 50); do sock=$(ls $R/trinitywm.*.sock 2>/dev/null); [ -n "$sock" ] && break; sleep .1; done
 export WAYLAND_DISPLAY=$(basename "$sock" .sock | sed 's/^trinitywm\.//')
 ctl() { timeout 5 $B/trinitywm-ctl "$@"; }

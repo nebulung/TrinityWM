@@ -44,6 +44,7 @@
 #include <sys/wait.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
+#include <wlr/backend/session.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_cursor.h>
@@ -95,6 +96,7 @@ struct trinitywm_server {
 	unsigned int last_view_id;
 	struct ctl *ctl;
 	struct wlr_backend *backend;
+	struct wlr_session *session; /* NULL when nested or headless */
 	struct wlr_renderer *renderer;
 	struct wlr_allocator *allocator;
 	struct wlr_scene *scene;
@@ -1978,11 +1980,38 @@ static void handle_new_inhibitor(struct wl_listener *listener, void *data) {
 	wlr_keyboard_shortcuts_inhibitor_v1_activate(data);
 }
 
+/* Ctrl+Alt+F1 to F12: switch to that virtual terminal. Without a session,
+ * nested or headless, there is none to switch and the key is like any other. */
+static bool switch_vt(struct trinitywm_keyboard *keyboard, uint32_t keycode) {
+	struct wlr_session *session = keyboard->server->session;
+	if (!session) {
+		return false;
+	}
+	const xkb_keysym_t *syms;
+	int nsyms = xkb_state_key_get_syms(keyboard->wlr_keyboard->xkb_state,
+		keycode, &syms);
+	for (int i = 0; i < nsyms; i++) {
+		if (syms[i] >= XKB_KEY_XF86Switch_VT_1 &&
+				syms[i] <= XKB_KEY_XF86Switch_VT_12) {
+			unsigned vt = syms[i] - XKB_KEY_XF86Switch_VT_1 + 1;
+			if (!wlr_session_change_vt(session, vt)) {
+				wlr_log(WLR_ERROR, "Can't switch to VT %u", vt);
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
 /* A key was pressed. Returns true if TrinityWM used it. */
 static bool handle_key_press(struct trinitywm_keyboard *keyboard,
 		uint32_t keycode) {
 	struct trinitywm_server *server = keyboard->server;
 	const struct settings *s = &server->settings;
+	/* First, so that no grab, chain or app can lock you in. */
+	if (switch_vt(keyboard, keycode)) {
+		return true;
+	}
 	if (grab_key(keyboard, keycode)) {
 		return true;
 	}
@@ -4372,7 +4401,8 @@ int main(int argc, char *argv[]) {
 	 * output hardware. The autocreate option will choose the most suitable
 	 * backend based on the current environment, such as opening an X11 window
 	 * if an X11 server is running. */
-	server.backend = wlr_backend_autocreate(server.wl_display, NULL);
+	server.backend = wlr_backend_autocreate(server.wl_display,
+		&server.session);
 	if (server.backend == NULL) {
 		wlr_log(WLR_ERROR, "failed to create wlr_backend");
 		return 1;

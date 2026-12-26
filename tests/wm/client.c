@@ -11,8 +11,9 @@
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
 #include "xdg-decoration-client-protocol.h"
+#include "keyboard-shortcuts-inhibit-client-protocol.h"
 static struct wl_display *dpy; static struct wl_compositor *comp; static struct wl_shm *shm;
-static struct xdg_wm_base *wm; static struct wl_seat *seat; static struct zxdg_decoration_manager_v1 *deco;
+static struct xdg_wm_base *wm; static struct wl_seat *seat; static struct zxdg_decoration_manager_v1 *deco; static struct zwp_keyboard_shortcuts_inhibit_manager_v1 *inhib;
 struct win { struct wl_surface *s; struct xdg_surface *x; struct xdg_toplevel *t; struct xdg_popup *p; int w,h; bool want; const char *name; };
 static struct win top={.w=300,.h=200,.name="top"}, pop={.w=200,.h=150,.name="popup"};
 #define LOG(...) (printf(__VA_ARGS__), fflush(stdout))
@@ -41,7 +42,7 @@ static void caps(void*d,struct wl_seat*s,uint32_t c){static bool P,K; if((c&1)&&
 static void sn(void*d,struct wl_seat*s,const char*n){} static const struct wl_seat_listener sl={caps,sn};
 static void glob(void*d,struct wl_registry*r,uint32_t n,const char*i,uint32_t v){
 #define B(I,ptr,ver) if(!strcmp(i,I.name)) ptr=wl_registry_bind(r,n,&I,v<ver?v:ver)
- B(wl_compositor_interface,comp,4); B(wl_shm_interface,shm,1); B(wl_seat_interface,seat,5); B(xdg_wm_base_interface,wm,3); B(zxdg_decoration_manager_v1_interface,deco,1);} 
+ B(wl_compositor_interface,comp,4); B(wl_shm_interface,shm,1); B(wl_seat_interface,seat,5); B(xdg_wm_base_interface,wm,3); B(zxdg_decoration_manager_v1_interface,deco,1); B(zwp_keyboard_shortcuts_inhibit_manager_v1_interface,inhib,1);} 
 static void gone(void*d,struct wl_registry*r,uint32_t n){} static const struct wl_registry_listener rl={glob,gone};
 static struct xdg_positioner*positioner(int x,int y){struct xdg_positioner*q=xdg_wm_base_create_positioner(wm);xdg_positioner_set_size(q,200,150);xdg_positioner_set_anchor_rect(q,x,y,1,1);xdg_positioner_set_anchor(q,XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT);xdg_positioner_set_gravity(q,XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);xdg_positioner_set_constraint_adjustment(q,1|2|4|8);return q;}
 static void cmd(char*l){int a=0,b=0;char c[32]="";sscanf(l,"%31s %d %d",c,&a,&b);
@@ -53,6 +54,7 @@ static void cmd(char*l){int a=0,b=0;char c[32]="";sscanf(l,"%31s %d %d",c,&a,&b)
  else if(!strcmp(c,"geo")){xdg_surface_set_window_geometry(top.x,a,b,top.w-2*a,top.h-2*b);wl_surface_commit(top.s);}
  else if(!strcmp(c,"sub")){static struct win sub={.w=200,.h=150,.want=1,.name="sub"};sub.s=wl_compositor_create_surface(comp);sub.x=xdg_wm_base_get_xdg_surface(wm,sub.s);xdg_surface_add_listener(sub.x,&xl,&sub);sub.p=xdg_surface_get_popup(sub.x,pop.x,positioner(a,b));xdg_popup_add_listener(sub.p,&pl,0);wl_surface_commit(sub.s);}
  else if(!strcmp(c,"repos")){xdg_popup_reposition(pop.p,positioner(a,b),7);} 
+ else if(!strcmp(c,"inhibit")){zwp_keyboard_shortcuts_inhibit_manager_v1_inhibit_shortcuts(inhib,top.s,seat);}
  else if(!strcmp(c,"quit"))exit(0); LOG("did %s\n",c);} 
 int main(int argc,char**argv){dpy=wl_display_connect(0);if(!dpy)return 3;struct wl_registry*r=wl_display_get_registry(dpy);wl_registry_add_listener(r,&rl,0);wl_display_roundtrip(dpy);
  xdg_wm_base_add_listener(wm,&wl,0);if(seat)wl_seat_add_listener(seat,&sl,0);

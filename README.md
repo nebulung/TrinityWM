@@ -110,6 +110,9 @@ Nested, Mod is Ctrl+Alt, because Cinnamon takes Alt+drag and Super:
 | Mod+left-drag | move a window |
 | Mod+right-drag | resize a window from the nearest corner |
 
+On a real terminal (not nested), Ctrl+Alt+F1 to F12 switch to that virtual
+terminal, whatever has the keyboard. This is new and not yet tried on one.
+
 Or drag a window by its titlebar, resize it from its edges, and close it
 with its Close button. Closing the nested window also quits.
 

@@ -103,6 +103,7 @@ test_client_src = ['tests/wm/client.c']
 foreach name, xml : {
   'xdg-shell': 'stable/xdg-shell/xdg-shell.xml',
   'xdg-decoration': 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml',
+  'keyboard-shortcuts-inhibit': 'unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml',
 }
   test_client_src += custom_target(name + '-client-protocol.h',
     input: wl_protocol_dir / xml,
@@ -116,3 +117,7 @@ endforeach
 executable('test_client', test_client_src,
   c_args: ['-Wno-missing-field-initializers', '-Wno-misleading-indentation'],
   dependencies: dependency('wayland-client'))
+
+# Stands in for a login session, so vt.sh can test Ctrl+Alt+F1 to F12 nested.
+shared_library('vt_shim', 'tests/wm/vt-shim.c',
+  dependencies: wlroots.partial_dependency(compile_args: true, includes: true))
