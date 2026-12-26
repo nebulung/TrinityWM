@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Tests for settings.c. With one argument, also loads that file (the shipped
  * trinitywm.conf) and expects no warnings. */
+#define _POSIX_C_SOURCE 200809L
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -339,6 +340,79 @@ static void test_focus(void) {
 	settings_finish(&s);
 }
 
+/* What the key that types q on a us keyboard types in s's keymap. */
+static xkb_keysym_t q_key(const struct settings *s, xkb_layout_index_t group) {
+	const xkb_keysym_t *syms;
+	return s->keymap && xkb_keymap_key_get_syms_by_level(s->keymap, 24, group,
+		0, &syms) == 1 ? syms[0] : 0;
+}
+
+static void test_keyboard(void) {
+	struct settings s;
+	unsetenv("XKB_DEFAULT_LAYOUT");
+	unsetenv("XKB_DEFAULT_VARIANT");
+	unsetenv("XKB_DEFAULT_OPTIONS");
+	load(&s, "", false);
+	CHECK(nwarn == 0);
+	CHECK(q_key(&s, 0) == XKB_KEY_q);
+	CHECK(s.repeat_rate == 25 && s.repeat_delay == 600);
+	settings_finish(&s);
+	load(&s, "Keyboard { Layout = \"us\" Variant = \"\" Options = \"\"\n"
+		"RepeatRate = \"0\" RepeatDelay = \"200\" }", false);
+	CHECK(nwarn == 0);
+	CHECK(q_key(&s, 0) == XKB_KEY_q);
+	CHECK(s.repeat_rate == 0 && s.repeat_delay == 200);
+	settings_finish(&s);
+	load(&s, "keyboard { layout = \"us,fr\" }", false);
+	CHECK(nwarn == 0);
+	CHECK(q_key(&s, 0) == XKB_KEY_q && q_key(&s, 1) == XKB_KEY_a);
+	settings_finish(&s);
+	/* A variant alone goes with the usual layout. */
+	load(&s, "Keyboard { Variant = \"dvorak\" }", false);
+	CHECK(nwarn == 0);
+	CHECK(q_key(&s, 0) == XKB_KEY_apostrophe);
+	settings_finish(&s);
+
+	/* Each key left out uses its variable. */
+	setenv("XKB_DEFAULT_LAYOUT", "fr", 1);
+	load(&s, "", false);
+	CHECK(q_key(&s, 0) == XKB_KEY_a);
+	settings_finish(&s);
+	load(&s, "Keyboard { Options = \"caps:escape\" }", false);
+	CHECK(q_key(&s, 0) == XKB_KEY_a);
+	settings_finish(&s);
+	setenv("XKB_DEFAULT_LAYOUT", "us", 1);
+	setenv("XKB_DEFAULT_VARIANT", "dvorak", 1);
+	load(&s, "Keyboard { Layout = \"us\" }", false);
+	CHECK(q_key(&s, 0) == XKB_KEY_apostrophe);
+	settings_finish(&s);
+	load(&s, "Keyboard { Variant = \"\" }", false);
+	CHECK(q_key(&s, 0) == XKB_KEY_q);
+	settings_finish(&s);
+
+	/* Mistakes: one warning, and the variables' layout instead. */
+	load(&s, "Keyboard {\nLayout = \"nowhere\" }", false);
+	CHECK(nwarn == 1 && last_line == 2);
+	CHECK(q_key(&s, 0) == XKB_KEY_apostrophe);
+	settings_finish(&s);
+	setenv("XKB_DEFAULT_LAYOUT", "nowhere", 1);
+	load(&s, "Keyboard { Variant = \"nothing\" }", false);
+	CHECK(nwarn == 1);
+	CHECK(q_key(&s, 0) == XKB_KEY_q);
+	settings_finish(&s);
+	load(&s, "", false);
+	CHECK(nwarn == 0);
+	CHECK(q_key(&s, 0) == XKB_KEY_q);
+	settings_finish(&s);
+	unsetenv("XKB_DEFAULT_LAYOUT");
+	unsetenv("XKB_DEFAULT_VARIANT");
+	load(&s, "Keyboard {\nRepeatRate = \"fast\"\nRepeatDelay = \"0\"\n"
+		"Model = \"pc104\" }", false);
+	CHECK(nwarn == 3);
+	CHECK(s.repeat_rate == 25 && s.repeat_delay == 600);
+	settings_finish(&s);
+}
+
 static void test_file(const char *path) {
 	struct conf conf;
 	struct settings s;
@@ -364,6 +438,7 @@ int main(int argc, char *argv[]) {
 	test_mouse();
 	test_mods_str();
 	test_focus();
+	test_keyboard();
 	if (argc > 1) {
 		test_file(argv[1]);
 	}

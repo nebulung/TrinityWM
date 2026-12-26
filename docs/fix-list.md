@@ -94,6 +94,11 @@ touch input yet.
 actions, such as Focus, before the app gets the click, so a middle click pastes
 into a window that wasn't focused.
 
+**Item 4 done 2026-12-25** (`tests/wm/keyboard.sh`). The user approved the
+`Keyboard` section. Left for the TTY test, as nested the outer desktop decides
+both: switching between two layouts with a `grp:` option, and Caps Lock and
+Num Lock staying on over a reload that changes the layout.
+
 Found on the way, not fixed: after a click outside an open menu closes it, a
 second click without moving the mouse doesn't reach the window under it. The
 pointer needs re-entering when a menu's grab ends.

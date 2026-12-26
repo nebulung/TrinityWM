@@ -45,6 +45,7 @@
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/backend/session.h>
+#include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_cursor.h>
@@ -658,6 +659,8 @@ static void grab_unmaximize(struct view *view, uint32_t edges);
 static void forget_buttons(struct trinitywm_server *server,
 	struct frame *frame);
 static void idle_reconfigure(void *data);
+static void configure_keyboard(struct trinitywm_server *server,
+	struct wlr_keyboard *keyboard);
 static struct wlr_box view_box(struct view *view);
 static struct view *view_at(struct trinitywm_server *server, double lx,
 	double ly, struct wlr_scene_node **node_out,
@@ -2119,6 +2122,23 @@ static void keyboard_handle_destroy(struct wl_listener *listener, void *data) {
 	free(keyboard);
 }
 
+/* Give a keyboard the layout and repeat from the settings. */
+static void configure_keyboard(struct trinitywm_server *server,
+		struct wlr_keyboard *keyboard) {
+	const struct settings *s = &server->settings;
+	/* Left alone if it is the same, as a new keymap goes back to the first
+	 * of several layouts. */
+	if (!keyboard->keymap ||
+			!wlr_keyboard_keymaps_match(keyboard->keymap, s->keymap)) {
+		uint32_t locked = keyboard->modifiers.locked;
+		wlr_keyboard_set_keymap(keyboard, s->keymap);
+		/* Caps Lock and Num Lock stay as they were. */
+		wlr_keyboard_notify_modifiers(keyboard,
+			keyboard->modifiers.depressed, 0, locked, 0);
+	}
+	wlr_keyboard_set_repeat_info(keyboard, s->repeat_rate, s->repeat_delay);
+}
+
 static void server_new_keyboard(struct trinitywm_server *server,
 		struct wlr_input_device *device) {
 	struct wlr_keyboard *wlr_keyboard = wlr_keyboard_from_input_device(device);
@@ -2127,16 +2147,7 @@ static void server_new_keyboard(struct trinitywm_server *server,
 	keyboard->server = server;
 	keyboard->wlr_keyboard = wlr_keyboard;
 
-	/* We need to prepare an XKB keymap and assign it to the keyboard. This
-	 * assumes the defaults (e.g. layout = "us"). */
-	struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-	struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, NULL,
-		XKB_KEYMAP_COMPILE_NO_FLAGS);
-
-	wlr_keyboard_set_keymap(wlr_keyboard, keymap);
-	xkb_keymap_unref(keymap);
-	xkb_context_unref(context);
-	wlr_keyboard_set_repeat_info(wlr_keyboard, 25, 600);
+	configure_keyboard(server, wlr_keyboard);
 
 	/* Here we set up listeners for keyboard events. */
 	keyboard->modifiers.notify = keyboard_handle_modifiers;
@@ -2718,6 +2729,7 @@ static bool grab_key(struct trinitywm_keyboard *keyboard, uint32_t keycode) {
 			key_resize(server, dx, dy, step, jump);
 		}
 		if (server->repeat_keycode != keycode && server->repeat_timer &&
+				keyboard->wlr_keyboard->repeat_info.rate > 0 &&
 				keyboard->wlr_keyboard->repeat_info.delay > 0) {
 			server->repeat_keycode = keycode;
 			server->repeat_keyboard = keyboard;
@@ -4314,6 +4326,10 @@ static int reconfigure(struct trinitywm_server *server) {
 	server->settings = settings;
 	struct theme *old = server->theme;
 	server->theme = theme;
+	struct trinitywm_keyboard *keyboard;
+	wl_list_for_each(keyboard, &server->keyboards, link) {
+		configure_keyboard(server, keyboard->wlr_keyboard);
+	}
 	/* Every frame, not just those of mapped windows: a window still opening
 	 * or hidden by its app must not keep the old theme. */
 	struct frame *f;
@@ -4479,6 +4495,11 @@ int main(int argc, char *argv[]) {
 	server.chain = -1;
 	server.config_path = config_path;
 	load_settings(&server.settings, config_path, NULL);
+	if (!server.settings.keymap) {
+		wlr_log(WLR_ERROR, "xkb has no keyboard layouts: is xkb-data "
+			"installed?");
+		return 1;
+	}
 	server.theme = load_theme(server.settings.theme, NULL);
 	/* The Wayland display is managed by libwayland. It handles accepting
 	 * clients from the Unix socket, manging Wayland globals, and so on. */

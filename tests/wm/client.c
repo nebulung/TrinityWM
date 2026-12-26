@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
 #include "xdg-shell-client-protocol.h"
 #include "xdg-decoration-client-protocol.h"
 #include "keyboard-shortcuts-inhibit-client-protocol.h"
@@ -57,8 +58,9 @@ static void pm(void*d,struct wl_pointer*p,uint32_t t,wl_fixed_t x,wl_fixed_t y){
 static void pb(void*d,struct wl_pointer*p,uint32_t s,uint32_t t,uint32_t b,uint32_t st){if(st)press_serial=s;LOG("ptr button %u %u\n",b,st);if(b==274&&st)paste();}
 static void pa(void*d,struct wl_pointer*p,uint32_t t,uint32_t a,wl_fixed_t v){} static void pf(void*d,struct wl_pointer*p){} static void pas(void*d,struct wl_pointer*p,uint32_t a){} static void past(void*d,struct wl_pointer*p,uint32_t t,uint32_t a){} static void pad(void*d,struct wl_pointer*p,uint32_t a,int32_t v){}
 static const struct wl_pointer_listener ptl={pe,ple,pm,pb,pa,pf,pas,past,pad};
-static void km(void*d,struct wl_keyboard*k,uint32_t f,int fd,uint32_t s){close(fd);} static void ke(void*d,struct wl_keyboard*k,uint32_t s,struct wl_surface*f,struct wl_array*a){LOG("kbd enter\n");} static void kl(void*d,struct wl_keyboard*k,uint32_t s,struct wl_surface*f){LOG("kbd leave\n");}
-static void kk(void*d,struct wl_keyboard*k,uint32_t s,uint32_t t,uint32_t c,uint32_t st){LOG("key %u %u\n",c,st);} static void kmod(void*d,struct wl_keyboard*k,uint32_t s,uint32_t a,uint32_t b,uint32_t c,uint32_t g){} static void kr(void*d,struct wl_keyboard*k,int32_t r,int32_t dl){}
+static struct xkb_context*xc; static struct xkb_keymap*xm; static struct xkb_state*xs;
+static void km(void*d,struct wl_keyboard*k,uint32_t f,int fd,uint32_t s){char*m=mmap(0,s,PROT_READ,MAP_PRIVATE,fd,0);close(fd);if(!xc)xc=xkb_context_new(0);xkb_state_unref(xs);xkb_keymap_unref(xm);xm=xkb_keymap_new_from_string(xc,m,XKB_KEYMAP_FORMAT_TEXT_V1,0);xs=xkb_state_new(xm);munmap(m,s);LOG("keymap");for(xkb_layout_index_t i=0;i<xkb_keymap_num_layouts(xm);i++)LOG(" [%s]",xkb_keymap_layout_get_name(xm,i));LOG("\n");} static void ke(void*d,struct wl_keyboard*k,uint32_t s,struct wl_surface*f,struct wl_array*a){LOG("kbd enter\n");} static void kl(void*d,struct wl_keyboard*k,uint32_t s,struct wl_surface*f){LOG("kbd leave\n");}
+static void kk(void*d,struct wl_keyboard*k,uint32_t s,uint32_t t,uint32_t c,uint32_t st){char n[64]="";if(xs)xkb_keysym_get_name(xkb_state_key_get_one_sym(xs,c+8),n,sizeof(n));LOG("key %u %u %s\n",c,st,n);} static void kmod(void*d,struct wl_keyboard*k,uint32_t s,uint32_t a,uint32_t b,uint32_t c,uint32_t g){if(xs)xkb_state_update_mask(xs,a,b,c,0,0,g);} static void kr(void*d,struct wl_keyboard*k,int32_t r,int32_t dl){LOG("repeat %d a second after %d ms\n",r,dl);}
 static const struct wl_keyboard_listener kbl={km,ke,kl,kk,kmod,kr};
 static void caps(void*d,struct wl_seat*s,uint32_t c){static bool P,K; if((c&1)&&!P){P=1;wl_pointer_add_listener(wl_seat_get_pointer(s),&ptl,0);} if((c&2)&&!K){K=1;wl_keyboard_add_listener(wl_seat_get_keyboard(s),&kbl,0);}}
 static void sn(void*d,struct wl_seat*s,const char*n){} static const struct wl_seat_listener sl={caps,sn};

@@ -516,16 +516,21 @@ static const char defaults[] =
 	"  }\n"
 	"}\n";
 
-/* The last entry for General/key, or NULL. */
-static const struct conf_entry *general(const struct conf *conf,
-		const char *key) {
+/* The last entry for section/key, or NULL. */
+static const struct conf_entry *find_entry(const struct conf *conf,
+		const char *section, const char *key) {
 	for (size_t i = conf->len; i-- > 0;) {
-		if (strcasecmp(conf->entries[i].section, "General") == 0 &&
+		if (strcasecmp(conf->entries[i].section, section) == 0 &&
 				strcasecmp(conf->entries[i].key, key) == 0) {
 			return &conf->entries[i];
 		}
 	}
 	return NULL;
+}
+
+static const struct conf_entry *general(const struct conf *conf,
+		const char *key) {
+	return find_entry(conf, "General", key);
 }
 
 static void load_string(struct loader *l, const struct conf *conf,
@@ -542,10 +547,9 @@ static void load_string(struct loader *l, const struct conf *conf,
 	*out = xstrdup(e->value);
 }
 
-/* A time in ms or a size, from 0 to max; never_ok allows "Never" as -1. */
-static void load_number(struct loader *l, const struct conf *conf,
-		const char *key, int max, bool never_ok, int *out) {
-	const struct conf_entry *e = general(conf, key);
+/* A number from min to max; never_ok allows "Never" as -1. e may be NULL. */
+static void parse_number(struct loader *l, const struct conf_entry *e,
+		const char *key, int min, int max, bool never_ok, int *out) {
 	if (!e) {
 		return;
 	}
@@ -555,12 +559,18 @@ static void load_number(struct loader *l, const struct conf *conf,
 	}
 	char *end;
 	long v = strtol(e->value, &end, 10);
-	if (end == e->value || *end || v < 0 || v > max) {
-		warnf(l, e, "%s = \"%s\": use a number from 0 to %d%s; keeping %d",
-			key, e->value, max, never_ok ? " or Never" : "", *out);
+	if (end == e->value || *end || v < min || v > max) {
+		warnf(l, e, "%s = \"%s\": use a number from %d to %d%s; keeping %d",
+			key, e->value, min, max, never_ok ? " or Never" : "", *out);
 		return;
 	}
 	*out = (int)v;
+}
+
+/* A time in ms or a size in General. */
+static void load_number(struct loader *l, const struct conf *conf,
+		const char *key, int max, bool never_ok, int *out) {
+	parse_number(l, general(conf, key), key, 0, max, never_ok, out);
 }
 
 static void load_bool(struct loader *l, const struct conf *conf,
@@ -586,6 +596,61 @@ static const char *const general_keys[] = {
 	"RaiseAfterClose",
 };
 
+static const char *const keyboard_keys[] = {
+	"Layout", "Variant", "Options", "RepeatRate", "RepeatDelay",
+};
+
+static struct xkb_keymap *compile_keymap(struct xkb_context *context,
+		const char *layout, const char *variant, const char *options) {
+	struct xkb_rule_names names = {
+		.layout = layout, .variant = variant, .options = options,
+	};
+	return xkb_keymap_new_from_names(context, &names,
+		XKB_KEYMAP_COMPILE_NO_FLAGS);
+}
+
+/* Each layout key left out uses its XKB_DEFAULT_* variable, then xkb's own
+ * default. xkb would ignore a variant without a layout, and the variable's
+ * variant with one, so both are filled in here. */
+static void load_keyboard(struct loader *l, const struct conf *conf) {
+	struct settings *s = l->s;
+	parse_number(l, find_entry(conf, "Keyboard", "RepeatRate"), "RepeatRate",
+		0, 1000, false, &s->repeat_rate);
+	parse_number(l, find_entry(conf, "Keyboard", "RepeatDelay"),
+		"RepeatDelay", 1, 10000, false, &s->repeat_delay);
+
+	struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+	if (!context) {
+		return;
+	}
+	const struct conf_entry *layout = find_entry(conf, "Keyboard", "Layout"),
+		*variant = find_entry(conf, "Keyboard", "Variant"),
+		*options = find_entry(conf, "Keyboard", "Options");
+	if (layout || variant || options) {
+		const char *lay = layout ? layout->value : getenv("XKB_DEFAULT_LAYOUT");
+		const char *var = variant ? variant->value :
+			getenv("XKB_DEFAULT_VARIANT");
+		if (!lay || !lay[0]) {
+			lay = "us";
+		}
+		s->keymap = compile_keymap(context, lay, var,
+			options ? options->value : NULL);
+		if (!s->keymap) {
+			warnf(l, layout ? layout : variant ? variant : options,
+				"no keyboard layout \"%s\"%s%s%s", lay,
+				var && var[0] ? " with variant \"" : "",
+				var && var[0] ? var : "", var && var[0] ? "\"" : "");
+		}
+	}
+	if (!s->keymap) {
+		s->keymap = compile_keymap(context, NULL, NULL, NULL);
+	}
+	if (!s->keymap) {
+		s->keymap = compile_keymap(context, "us", "", "");
+	}
+	xkb_context_unref(context);
+}
+
 static void load_entries(struct loader *l, const struct conf *conf) {
 	for (size_t i = 0; i < conf->len; i++) {
 		const struct conf_entry *c = &conf->entries[i];
@@ -593,6 +658,11 @@ static void load_entries(struct loader *l, const struct conf *conf) {
 			if (find_name(general_keys, sizeof(general_keys) /
 					sizeof(general_keys[0]), c->key) < 0) {
 				warnf(l, c, "unknown setting \"%s\" in General", c->key);
+			}
+		} else if (strcasecmp(c->section, "Keyboard") == 0) {
+			if (find_name(keyboard_keys, sizeof(keyboard_keys) /
+					sizeof(keyboard_keys[0]), c->key) < 0) {
+				warnf(l, c, "unknown setting \"%s\" in Keyboard", c->key);
 			}
 		} else if (section_is(c->section, "Keys")) {
 			load_key(l, c);
@@ -608,7 +678,7 @@ static void load_entries(struct loader *l, const struct conf *conf) {
 			}
 			if (!seen) {
 				warnf(l, c, "unknown section \"%s\"; use General, "
-					"Keys, Mouse or Rules", c->section);
+					"Keyboard, Keys, Mouse or Rules", c->section);
 			}
 		}
 	}
@@ -630,6 +700,8 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 		.snap = { 10, 20, 10, 10 },
 		.focus_new = true,
 		.focus_new_child = true,
+		.repeat_rate = 25,
+		.repeat_delay = 600,
 	};
 	struct loader l = { s, name, warn, data };
 
@@ -723,6 +795,7 @@ void settings_load(struct settings *s, const struct conf *conf, bool nested,
 	for (size_t i = 0; i < s->nkeys; i++) {
 		s->keys[i].file = NULL;
 	}
+	load_keyboard(&l, conf);
 	rules_load(&s->rules, conf, warn, data);
 }
 
@@ -764,6 +837,7 @@ void settings_finish(struct settings *s) {
 	free(s->buttons);
 	free(s->theme);
 	free(s->terminal);
+	xkb_keymap_unref(s->keymap);
 	rules_finish(&s->rules);
 	*s = (struct settings){0};
 }

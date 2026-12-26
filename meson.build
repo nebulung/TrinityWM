@@ -117,7 +117,7 @@ foreach name, xml : {
 endforeach
 executable('test_client', test_client_src,
   c_args: ['-Wno-missing-field-initializers', '-Wno-misleading-indentation'],
-  dependencies: dependency('wayland-client'))
+  dependencies: [dependency('wayland-client'), xkbcommon])
 
 # Stands in for a login session, so vt.sh can test Ctrl+Alt+F1 to F12 nested.
 shared_library('vt_shim', 'tests/wm/vt-shim.c',

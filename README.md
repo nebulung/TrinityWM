@@ -44,6 +44,8 @@ allows "or later", keeping their notices and marking changes. See
   any move or resize, Esc puts the window back and Enter keeps it.
 - Drag and drop between apps, with the app's drag icon, and middle-click
   paste of selected text.
+- Keyboard layout, variant, options and repeat, in the `Keyboard` section.
+  A layout key left out uses its `XKB_DEFAULT_*` variable.
 - Shortcuts, Mod+drag, the terminal and the theme are set in
   `~/.config/trinitywm/trinitywm.conf` (see `config/trinitywm.conf`).
 - Themes are folders with a `theme.conf` and PNGs. A missing or broken

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* trinitywm.conf turned into settings: the terminal, the Mod key, keys and
- * key chains, and mouse bindings. Knows nothing about wlroots, so it can be tested alone.
+ * key chains, mouse bindings and the keyboard layout. Knows nothing about wlroots, so it can be tested alone.
  *
  * Every setting starts at its default. A bad value is reported through the
  * warn callback with its line number and leaves the default in place.
@@ -109,6 +109,12 @@ struct settings {
 	bool focus_new_child;     /* so do new dialogs of the focused window */
 	int focus_delay;          /* ms before a window's Enter actions run */
 	enum settings_raise_after_close raise_after_close;
+	/* The layout the Keyboard section and XKB_DEFAULT_* name. If it doesn't
+	 * compile, the one without the section's keys, then plain "us". NULL
+	 * only if xkb has no layouts at all. */
+	struct xkb_keymap *keymap;
+	int repeat_rate;          /* keys a second; 0: held keys don't repeat */
+	int repeat_delay;         /* ms */
 };
 
 /* Fill s from conf, which may be empty. nested picks NestedModifier over
