@@ -97,3 +97,22 @@ test('place', executable('test_place', ['tests/test_place.c', 'src/place.c']))
 test('snap', executable('test_snap', ['tests/test_snap.c', 'src/snap.c']))
 test('rules', executable('test_rules', ['tests/test_rules.c', 'src/rules.c', 'src/place.c'],
   link_with: conf_lib))
+
+# A scripted Wayland client for the scripts in tests/wm. See tests/wm/README.md.
+test_client_src = ['tests/wm/client.c']
+foreach name, xml : {
+  'xdg-shell': 'stable/xdg-shell/xdg-shell.xml',
+  'xdg-decoration': 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml',
+}
+  test_client_src += custom_target(name + '-client-protocol.h',
+    input: wl_protocol_dir / xml,
+    output: name + '-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+  test_client_src += custom_target(name + '-client-protocol.c',
+    input: wl_protocol_dir / xml,
+    output: name + '-client-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+endforeach
+executable('test_client', test_client_src,
+  c_args: ['-Wno-missing-field-initializers', '-Wno-misleading-indentation'],
+  dependencies: dependency('wayland-client'))

@@ -97,6 +97,8 @@ No test covers `src/trinitywm.c`. Add one that starts TrinityWM with
 `WLR_BACKENDS=headless WLR_RENDERER=pixman`, opens test clients, drives it
 with `trinitywm-ctl` and checks `trinitywm-ctl windows`.
 
+- Start from `tests/wm/`: a scripted Wayland client and the scripts used to
+  reproduce section A. They print results but don't pass or fail yet.
 - Start with: open and close, minimise and restore, maximise, tabs and detach,
   reload with windows open, reload with a broken file, a clean exit.
 - Add a regression test for each bug in A that can be reached this way.
