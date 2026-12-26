@@ -306,6 +306,7 @@ static void show_tab(struct view *view) {
 	old->impl->get_target_size(old, &width, &height);
 	frame_show_view(f, view);
 	frame_set_dialog(view);
+	frame_update(f); /* at the tab's own opacity */
 	view->impl->set_maximized(view, f->maximized & FRAME_MAX_HORIZONTAL,
 		f->maximized & FRAME_MAX_VERTICAL);
 	view->impl->set_fullscreen(view, f->fullscreen);
@@ -1267,18 +1268,8 @@ static void move_to_monitor(struct view *view, const char *spec) {
 	}
 }
 
-/* Apply what the rules set. Returns false if the window was made a tab of
- * another frame by its Group, which then decides its state. */
-static bool apply_rules(struct view *view, const struct rule_props *p) {
-	if (p->group) {
-		free(view->group);
-		view->group = strdup(p->group);
-		struct view *other = group_member(view, p->group);
-		if (other) {
-			move_to_frame(view, other->frame, NULL);
-			return false;
-		}
-	}
+/* Apply what rules set for the window itself, whichever frame it is in. */
+static void apply_window_rules(struct view *view, const struct rule_props *p) {
 	if (p->opacity >= 0) {
 		view->opacity_focused = p->opacity / 100.0f;
 		view->opacity_unfocused = p->opacity_unfocused / 100.0f;
@@ -1301,6 +1292,22 @@ static bool apply_rules(struct view *view, const struct rule_props *p) {
 		struct xdg_view *xv = wl_container_of(view, xv, view);
 		xdg_view_update_decoration(xv);
 	}
+}
+
+/* Apply what the rules set. Returns false if the window was made a tab of
+ * another frame by its Group, which then decides its state. */
+static bool apply_rules(struct view *view, const struct rule_props *p) {
+	if (p->group) {
+		free(view->group);
+		view->group = strdup(p->group);
+		struct view *other = group_member(view, p->group);
+		if (other) {
+			move_to_frame(view, other->frame, NULL);
+			apply_window_rules(view, p);
+			return false;
+		}
+	}
+	apply_window_rules(view, p);
 	if (view->frame->view != view) {
 		return true; /* a hidden tab: its frame's state is the shown tab's */
 	}
@@ -3702,35 +3709,38 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	struct trinitywm_server *server = view->server;
 	cycle_end(server);
 
-	if (server->tagged && server->tagged != view->frame) {
-		/* A tagged frame takes new windows as tabs. */
-		view->mapped = true;
-		move_to_frame(view, server->tagged, NULL);
-		focus_raise(view);
-		return;
-	}
-
 	update_shown_title(view);
 	struct rule_props rp;
 	rules_match(&server->settings.rules, view->impl->get_app_id(view),
 		view->impl->get_title(view), RULE_ON_NEW,
 		xv->xdg_toplevel->parent != NULL, &rp);
 	bool take_focus = new_takes_focus(xv, &rp);
+	/* A tagged frame takes new windows as tabs, and so does the frame of
+	 * a window in the same Group. */
+	struct frame *join = server->tagged != view->frame ? server->tagged : NULL;
+	if (join) {
+		take_focus = rp.focus != 0;
+	}
 	if (rp.group) {
 		free(view->group);
 		view->group = strdup(rp.group);
 		struct view *other = group_member(view, rp.group);
-		if (other) {
-			view->mapped = true;
-			move_to_frame(view, other->frame, NULL);
-			if (take_focus) {
-				focus_raise(view);
-			} else {
-				wl_list_remove(&view->link);
-				wl_list_insert(server->views.prev, &view->link);
-			}
-			return;
+		if (!join && other) {
+			join = other->frame;
 		}
+	}
+	if (join) {
+		view->mapped = true;
+		move_to_frame(view, join, NULL);
+		/* The frame keeps its own place and state. */
+		apply_window_rules(view, &rp);
+		if (take_focus) {
+			focus_raise(view);
+		} else {
+			wl_list_remove(&view->link);
+			wl_list_insert(server->views.prev, &view->link);
+		}
+		return;
 	}
 
 	view->mapped = true;
