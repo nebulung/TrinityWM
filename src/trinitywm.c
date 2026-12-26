@@ -3165,8 +3165,17 @@ static void output_request_state(struct wl_listener *listener, void *data) {
 	wlr_output_commit_state(output->wlr_output, event->state);
 }
 
-/* After a monitor goes away or moves, bring back windows left off every
- * screen, or with their titlebar off it. */
+/* Whether the middle of this frame's top edge, and its own middle, are on
+ * some screen. */
+static bool on_a_screen(struct wlr_output_layout *layout, struct place_box b) {
+	double x = b.x + b.width / 2.0;
+	return wlr_output_layout_output_at(layout, x, b.y + b.height / 2.0) &&
+		wlr_output_layout_output_at(layout, x, b.y + 1);
+}
+
+/* After a monitor goes away, moves or changes size, bring back windows left
+ * off every screen, or with their titlebar off it, and refit maximised and
+ * fullscreen ones. Iconified windows too, so they come back in reach. */
 static void rescue_views(struct trinitywm_server *server) {
 	struct wlr_output_layout *layout = server->output_layout;
 	if (wl_list_empty(&layout->outputs)) {
@@ -3175,21 +3184,31 @@ static void rescue_views(struct trinitywm_server *server) {
 	struct view *view;
 	wl_list_for_each(view, &server->views, link) {
 		struct frame *f = view->frame;
-		if (!view->mapped || f->view != view || f->iconified ||
-				f->maximized || f->fullscreen) {
-			continue;
-		}
-		struct place_box fb = frame_place_box(view);
-		if (wlr_output_layout_output_at(layout, fb.x + fb.width / 2.0,
-					fb.y + fb.height / 2.0) &&
-				wlr_output_layout_output_at(layout, fb.x + fb.width / 2.0,
-					fb.y + 1)) {
+		if (!view->mapped || f->view != view) {
 			continue;
 		}
 		struct wlr_box a = output_area(view);
-		struct place_box nb = place_keep_visible(fb,
-			(struct place_box){ a.x, a.y, a.width, a.height }, true);
-		frame_set_position(f, nb.x, nb.y);
+		struct place_box area = { a.x, a.y, a.width, a.height };
+		if (!f->maximized && !f->fullscreen) {
+			struct place_box fb = frame_place_box(view);
+			if (!on_a_screen(layout, fb)) {
+				fb = place_keep_visible(fb, area, true);
+				frame_set_position(f, fb.x, fb.y);
+			}
+			continue;
+		}
+		/* The box it goes back to, with the frame it will have then. */
+		struct wlr_box *r = &f->restore;
+		struct theme_box b = f->decorated ? f->theme->border :
+			(struct theme_box){0};
+		struct place_box rb = { r->x - b.left, r->y - b.top,
+			r->width + b.left + b.right, r->height + b.top + b.bottom };
+		if (!on_a_screen(layout, rb)) {
+			rb = place_keep_visible(rb, area, true);
+			r->x = rb.x + b.left;
+			r->y = rb.y + b.top;
+		}
+		apply_geometry(view);
 	}
 }
 
