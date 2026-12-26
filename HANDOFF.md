@@ -1,111 +1,102 @@
 # TrinityWM handoff
 
-Written 2026-12-24 on Windows, for a fresh Claude chat on the Linux Mint
-laptop. Read `TrinityWM.md` (the brief) first, then this. The brief still
-applies in full; this file records what has been decided since.
+Updated 2026-12-25, as the project pauses. For someone, or a fresh Claude chat,
+with no memory of the earlier work. Read this first, then `docs/fix-list.md`.
+`TrinityWM.md` is the original brief. Where it and this file disagree, this
+file is newer.
 
 ## Where things stand
 
-The design for milestone one is approved. This repo (github.com/nebulung/TrinityWM) is the source of truth; the
-laptop clone is `~/Projects/TrinityWM` on Mint 22.3, X11 session. Commit 1
-below is done.
-Mint offers `libwlroots-dev` 0.17.1, so wlroots is not built from source.
-Commits 2 to 12 are done: milestone one is built and passes the brief's
-"Done when" list when run nested (checked 2026-12-25). Code map:
-`src/trinitywm.c` (window management, input, xdg-shell, decoration
-protocols), `src/view.h` (the window interface; XWayland would be a second
-implementation), `src/frame.c` (the frame object: drawing, hit testing,
-Close button), `src/theme.c` (theme.conf loader and the plain built-in
-theme), `src/settings.c` and `src/conf.c`. `meson test -C build` runs the
-conf, settings and theme tests. Nested, Mod is NestedModifier (Ctrl+Alt).
-The default theme is now Smoke (`themes/smoke`), the only theme; Reliquary was removed. Next: the TTY smoke test (agree quit/recovery steps first).
-tinywl at tag 0.17.1 is MIT (the wlroots LICENSE; tinywl.c has no header of
-its own), so keep that notice when deriving from it.
+- Milestone 1 is done. Milestones 2 to 5 are mostly built; `README.md` lists
+  what works.
+- Fix list: section A (serious bugs) and section B (missing basics) are done.
+- TrinityWM has only run nested in a window. It has never been tried on a real
+  terminal (TTY).
+- This repo, github.com/nebulung/TrinityWM, is the source of truth. The laptop
+  clone is `~/Projects/TrinityWM`, on Linux Mint 22.3 in an X11 Cinnamon
+  session, with wlroots 0.17.1 from the distribution.
 
-| File | What it is | Status |
-|---|---|---|
-| `TrinityWM.md` | The brief | The user's own; don't change it unasked |
-| `CLAUDE.md` | Working rules: keep chats short | Applies on the laptop too |
-| `config/trinitywm.conf` | The settings format, with the defaults | Approved |
-| `docs/theme-reference.conf` | The theme format, explained key by key | Approved |
-| `themes/smoke/` | The default theme, with its `make-art.py` | Added 2026-12-25 |
-| `theme-preview/index.html` | Preview of two looks; open in a browser | Reference only |
-| `Emerald Theme/` | "A New Hope" by jurialmunkey, for inspiration | Never commit or bundle: no licence found |
+## What's next, in order
+
+1. **Known bug:** after a click outside an open menu closes it, a second click
+   without moving the mouse doesn't reach the window under it. The pointer
+   needs re-entering when a menu's grab ends.
+2. **Fix list C:** automated tests for the window manager. Start from
+   `tests/wm/`, whose scripts print results but don't pass or fail yet.
+3. **Fix list D:** split `src/trinitywm.c` (4,760 lines). After C, so the tests
+   catch mistakes.
+4. **Fix list E:** outdated docs.
+5. **Fix list F:** the TTY test. Agree the quit and recovery steps with the
+   user first, and have SSH from another machine ready. Section B lists what to
+   check there.
+6. **Milestone 6:** workspaces, multiple monitors, layer-shell and
+   foreign-toplevel. Then S (running as a login session, with XWayland), 7
+   (menus and the Alt-Tab popup) and 8 (theme loaders). See
+   `docs/feature-plan.md`. Whether the Alt-Tab popup moves up from 7 to 6 is
+   for the user to decide.
+
+## Build, test and run nested
+
+    meson setup build
+    ninja -C build
+    meson test -C build
+    ./build/trinitywm -s foot
+
+`README.md` has the packages to install. Run it from its own terminal, not VS
+Code's, and click into the window first. Nested, Mod is Ctrl+Alt. Mod+Shift+E
+quits, and so does closing the window. `tests/wm/README.md` explains the window
+manager scripts and AddressSanitizer.
+
+## Code map
+
+| File | What it holds |
+|---|---|
+| `src/trinitywm.c` | Window management, input, outputs, xdg-shell, decorations, startup |
+| `src/view.h` | The window interface; XWayland would be a second implementation |
+| `src/frame.c`, `src/parts.c` | The frame object and drawing its pictures |
+| `src/theme.c` | Theme loader, and the plain built-in fallback theme |
+| `src/conf.c`, `src/settings.c` | The shared parser, and the settings |
+| `src/action.c` | Action lists for keys, mouse, rules and `trinitywm-ctl` |
+| `src/rules.c` | Per-app rules |
+| `src/place.c`, `src/snap.c` | Placing new windows, and snapping |
+| `src/popup.c` | The key chain popup |
+| `src/ctl.c` | The `trinitywm-ctl` control socket |
+
+## Other files
+
+| File | What it is |
+|---|---|
+| `TrinityWM.md` | The brief. The user's own: don't change it unasked |
+| `CLAUDE.md` | Working rules: keep chats short |
+| `docs/feature-plan.md`, `docs/feature-plan-decisions.md` | The full plan, approved, and the user's decisions |
+| `config/trinitywm.conf` | The settings format, with the defaults |
+| `config/quirks.conf` | Rules for apps that misbehave, read after the user's own |
+| `docs/theme-reference.conf` | The theme format, explained key by key |
+| `themes/smoke/` | The default and only theme, with its `make-art.py` |
+| `docs/research/` | Notes on how PekWM, Openbox and Emerald behave |
+| `Emerald Theme/` | Inspiration, on the Windows computer only. Never commit or bundle: no licence found |
 
 ## Decided
 
-- **Look:** Smoke, a plain sheet of dark glass whose only colour is the Close
-  button, is the default and only theme. Reliquary was removed.
-- **Formats:** both files use `Section { Key = "value" }`, so one parser reads
-  both. The comments in the two files are the specification. Ask the user
+- **Name:** always "TrinityWM", never shortened to "Trinity".
+- **Formats:** settings and themes both use `Section { Key = "value" }`, read by
+  one parser. The comments in the files are the specification. Ask the user
   before changing either format.
-- **Errors:** a bad line logs a warning with its line number and is skipped.
-  Missing keys use defaults. Nothing in either file may crash TrinityWM.
-- **Extras the user approved beyond the brief:** the `Mouse` section
-  (Mod+drag to move or resize) and the `Exec` action.
-- **`Width = "Title"`** in the theme's `Titlebar` section fits the titlebar
-  pictures to the title text. Smoke doesn't use it, so test it separately.
-- **Bar:** a separate layer-shell program in milestone two, not part of the
-  window manager. The commented-out `Bar` section in `theme.conf` is a sketch
-  for it, and its pictures don't exist yet.
-- **Nested Mod key:** `Ctrl+Alt`. Tested in Cinnamon: Ctrl+Alt with Q, E and
-  Return reached TrinityWM. Alt+drag was taken by Cinnamon. Super opened
-  Cinnamon's menu. Ctrl+Alt+drag is still untested: check it when Mod+drag is
-  added.
+- **Errors:** a mistake in a file logs a warning and falls back. On reload, a
+  file with a mistake changes nothing. No file may crash TrinityWM.
+- **Everything TrinityWM draws must be skinnable.**
+- **Workspaces** are shared across all monitors.
+- **Bar:** a separate layer-shell program, not part of the window manager.
+- **Licence:** GPL-2.0-or-later. Adapt code only from files whose own header
+  allows "or later", keep their notices and mark changes. PekWM is GPL-2.0
+  only: take ideas from it, never code. Our files carry
+  `SPDX-License-Identifier: GPL-2.0-or-later`. Keep tinywl's MIT notice at the
+  top of `src/trinitywm.c`.
+- **wlroots:** 0.17 exactly. Check calls against the installed headers.
+- **Working:** small commits that each build and run. Commit or push only when
+  the user asks.
 
-## Still open: ask, don't assume
+## Message to start the next chat with
 
-- **Licence:** GPL-2.0-or-later, decided 2026-12-25. PekWM/Openbox/Emerald source may be studied and adapted; keep copyright notices, mark changes. Only adapt code whose own header allows "or later". Our files carry `SPDX-License-Identifier: GPL-2.0-or-later`. Supersedes the brief's earlier independent-implementation wording.
-- **Test apps:** `foot` is installed and runs nested. Don't rely on Mint's usual terminal: it may draw its own titlebar,
-  or open in Cinnamon instead of inside TrinityWM.
-- **Title shadow:** the preview draws a soft dark shadow behind the title text.
-  `theme.conf` has no key for it. Raise it when title text is working.
-
-## First steps on the laptop
-
-1. Look up the Mint version and the wlroots package. These only read:
-
-   ```
-   cat /etc/os-release
-   apt-cache policy libwlroots-dev
-   apt-cache search wlroots
-   echo "$XDG_SESSION_TYPE"
-   ```
-
-   From looking it up on Windows: Mint 22 should offer wlroots 0.17, which is
-   new enough. Mint 21 offers 0.15, which is too old; in that case stop and
-   explain the options, as the brief says.
-2. Get tinywl from the wlroots release tag that matches the package, and check
-   its licence.
-3. Tell the user which packages are needed and why, before installing any.
-4. Show the commit list below, corrected for what you found, and wait for the
-   user's go-ahead before writing code.
-
-Mod-key test: done, Ctrl+Alt chosen (see Decided). Start nested test runs
-from their own terminal, not VS Code's, and click into the window first.
-Alt+Esc doesn't quit there (Cinnamon uses it), so close the window instead.
-
-## Proposed commits (not yet approved)
-
-Each one should build and run.
-
-1. Repository setup: README with credits to PekWM, Emerald and Openbox, the
-   design files, and a `.gitignore` that covers `Emerald Theme/`.
-2. A minimal compositor in the shape of tinywl, built with Meson, running in a
-   window inside Cinnamon.
-3. Windows open, focus, raise and close; size limits set by apps are respected.
-4. The shared parser, with small tests that include broken files.
-5. Read `trinitywm.conf`: shortcuts, Mod+drag, terminal. Settle the nested key.
-6. Server-side decorations through xdg-decoration, plus the older KDE protocol
-   if available. A plain built-in frame, and never two titlebars.
-7. Load `theme.conf` and its PNGs into one theme object, with fallbacks.
-8. Draw the nine-piece frame with real transparency, focused and unfocused.
-9. Title text: font, alignment, shortening, live updates, `Width = "Title"`.
-10. Clicks that follow the artwork: click-through, titlebar drag, resize zones.
-11. Close button: hover, pressed, and cancel when released outside.
-12. Go through "Done when" in the brief and finish the README.
-
-## Message to start the new chat with
-
-> Read TrinityWM.md and HANDOFF.md. Do the first steps in the handoff, then
-> show me the plan and wait for my go-ahead.
+> Run git pull. Read HANDOFF.md and docs/fix-list.md, then do the next
+> unfinished item. Test it, commit it, mark it done in the fix list, and stop.

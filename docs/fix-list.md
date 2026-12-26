@@ -138,7 +138,7 @@ outputs, xdg-shell with decorations, and startup. `frame_set_dialog()`,
 
 ## E. Docs
 
-- `HANDOFF.md`: "Where things stand" stops at milestone one.
+- `HANDOFF.md`: done 2026-12-25.
 - `docs/feature-plan.md`: the header says it is waiting for approval; it was
   approved in `feature-plan-decisions.md`.
 - The comment in `xdg_toplevel_request_maximize()` says maximising isn't
@@ -151,7 +151,4 @@ outputs, xdg-shell with decorations, and startup. `frame_set_dialog()`,
 2. Milestone 6. Suggested, for the user to decide: move the Alt-Tab popup up
    from milestone 7.
 
-## Message to start the laptop chat with
-
-> Read HANDOFF.md and docs/fix-list.md. Start with section A, one commit per
-> bug, reproducing each before you fix it. Ask me where the list says to.
+The message to start the next chat with is at the end of `HANDOFF.md`.
