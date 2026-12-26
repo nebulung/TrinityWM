@@ -117,7 +117,15 @@ pointer needs re-entering when a menu's grab ends.
 
 ## C. Tests for the window manager itself
 
-No test covers `src/trinitywm.c`. Add one that starts TrinityWM with
+**Done 2026-12-25.** `tests/wm/test_wm.py`, run by `meson test`. Each bug it
+covers was checked to fail on the code from before its fix. Headless wlroots
+has no pointer, no keyboard and a monitor that can't change, so these still
+need the nested scripts in `tests/wm/`, read by eye: A3 (dragging out of a
+window), A4 (monitor changes), holding Alt while cycling windows, focus after
+Detach, and all of section B. One bug was found and fixed on the way: a reload
+on a real terminal changed Mod from Super to Ctrl+Alt.
+
+No test covered `src/trinitywm.c`. Add one that starts TrinityWM with
 `WLR_BACKENDS=headless WLR_RENDERER=pixman`, opens test clients, drives it
 with `trinitywm-ctl` and checks `trinitywm-ctl windows`.
 

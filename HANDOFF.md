@@ -9,7 +9,8 @@ file is newer.
 
 - Milestone 1 is done. Milestones 2 to 5 are mostly built; `README.md` lists
   what works.
-- Fix list: section A (serious bugs) and section B (missing basics) are done.
+- Fix list: sections A (serious bugs), B (missing basics) and C (window manager
+  tests) are done.
 - TrinityWM has only run nested in a window. It has never been tried on a real
   terminal (TTY).
 - This repo, github.com/nebulung/TrinityWM, is the source of truth. The laptop
@@ -21,15 +22,14 @@ file is newer.
 1. **Known bug:** after a click outside an open menu closes it, a second click
    without moving the mouse doesn't reach the window under it. The pointer
    needs re-entering when a menu's grab ends.
-2. **Fix list C:** automated tests for the window manager. Start from
-   `tests/wm/`, whose scripts print results but don't pass or fail yet.
-3. **Fix list D:** split `src/trinitywm.c` (4,760 lines). After C, so the tests
-   catch mistakes.
-4. **Fix list E:** outdated docs.
-5. **Fix list F:** the TTY test. Agree the quit and recovery steps with the
+2. **Fix list D:** split `src/trinitywm.c` (4,760 lines). `meson test` now
+   covers the window manager (`tests/wm/README.md`); mouse and keyboard still
+   need the nested scripts there.
+3. **Fix list E:** outdated docs.
+4. **Fix list F:** the TTY test. Agree the quit and recovery steps with the
    user first, and have SSH from another machine ready. Section B lists what to
    check there.
-6. **Milestone 6:** workspaces, multiple monitors, layer-shell and
+5. **Milestone 6:** workspaces, multiple monitors, layer-shell and
    foreign-toplevel. Then S (running as a login session, with XWayland), 7
    (menus and the Alt-Tab popup) and 8 (theme loaders). See
    `docs/feature-plan.md`. Whether the Alt-Tab popup moves up from 7 to 6 is

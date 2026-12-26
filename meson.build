@@ -59,7 +59,7 @@ action_lib = static_library('action', 'src/action.c')
 settings_lib = static_library('settings', ['src/settings.c', 'src/rules.c', 'src/place.c', 'src/snap.c'],
   dependencies: xkbcommon, link_with: [conf_lib, action_lib])
 
-executable('trinitywm',
+trinitywm = executable('trinitywm',
   ['src/trinitywm.c', 'src/frame.c', 'src/ctl.c', 'src/cairo_buffer.c',
    'src/popup.c', xdg_shell_header],
   dependencies: [wlroots, wayland_server, xkbcommon, cairo, pangocairo, libdrm,
@@ -68,7 +68,7 @@ executable('trinitywm',
   install: true,
 )
 
-executable('trinitywm-ctl', 'tools/trinitywm-ctl.c', install: true)
+trinitywm_ctl = executable('trinitywm-ctl', 'tools/trinitywm-ctl.c', install: true)
 
 test('conf', executable('test_conf', 'tests/test_conf.c', link_with: conf_lib),
   args: [meson.project_source_root() / 'config/trinitywm.conf',
@@ -115,9 +115,21 @@ foreach name, xml : {
     output: name + '-client-protocol.c',
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
 endforeach
-executable('test_client', test_client_src,
+test_client = executable('test_client', test_client_src,
   c_args: ['-Wno-missing-field-initializers', '-Wno-misleading-indentation'],
   dependencies: [dependency('wayland-client'), xkbcommon])
+
+# The window manager itself, without a display. One Meson test for each test in
+# the script, so they run side by side. See tests/wm/README.md.
+python3 = import('python').find_installation('python3')
+test_wm = files('tests/wm/test_wm.py')
+foreach name : run_command(python3, test_wm, '--list',
+    check: true).stdout().split()
+  test('wm ' + name, python3,
+    args: [test_wm, meson.current_build_dir(), name],
+    depends: [trinitywm, trinitywm_ctl, test_client],
+    suite: 'wm')
+endforeach
 
 # Stands in for a login session, so vt.sh can test Ctrl+Alt+F1 to F12 nested.
 shared_library('vt_shim', 'tests/wm/vt-shim.c',

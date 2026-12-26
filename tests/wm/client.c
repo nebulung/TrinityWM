@@ -70,7 +70,7 @@ static void glob(void*d,struct wl_registry*r,uint32_t n,const char*i,uint32_t v)
 static void gone(void*d,struct wl_registry*r,uint32_t n){} static const struct wl_registry_listener rl={glob,gone};
 static struct xdg_positioner*positioner(int x,int y){struct xdg_positioner*q=xdg_wm_base_create_positioner(wm);xdg_positioner_set_size(q,200,150);xdg_positioner_set_anchor_rect(q,x,y,1,1);xdg_positioner_set_anchor(q,XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT);xdg_positioner_set_gravity(q,XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);xdg_positioner_set_constraint_adjustment(q,1|2|4|8);return q;}
 static void cmd(char*l){int a=0,b=0;char c[32]="";sscanf(l,"%31s %d %d",c,&a,&b);
- if(!strcmp(c,"map")){top.want=1;wl_surface_attach(top.s,0,0,0);wl_surface_commit(top.s);} 
+ if(!strcmp(c,"map")){top.want=1;xdg_toplevel_set_title(top.t,me);xdg_toplevel_set_app_id(top.t,me);/* unmapping forgets them */wl_surface_attach(top.s,0,0,0);wl_surface_commit(top.s);} 
  else if(!strcmp(c,"draw")){top.want=1;wl_surface_attach(top.s,buf(top.w,top.h,0xff3366aa),0,0);wl_surface_damage(top.s,0,0,9999,9999);wl_surface_commit(top.s);}
  else if(!strcmp(c,"unmap")){top.want=0;wl_surface_attach(top.s,0,0,0);wl_surface_commit(top.s);} 
  else if(!strcmp(c,"min"))xdg_toplevel_set_minimized(top.t); else if(!strcmp(c,"max"))xdg_toplevel_set_maximized(top.t); else if(!strcmp(c,"full"))xdg_toplevel_set_fullscreen(top.t,0);
@@ -82,6 +82,7 @@ static void cmd(char*l){int a=0,b=0;char c[32]="";sscanf(l,"%31s %d %d",c,&a,&b)
  else if(!strcmp(c,"inhibit")){zwp_keyboard_shortcuts_inhibit_manager_v1_inhibit_shortcuts(inhib,top.s,seat);}
  else if(!strcmp(c,"drag"))drag(press_serial); else if(!strcmp(c,"baddrag"))drag(1);
  else if(!strcmp(c,"select")||!strcmp(c,"badselect")){if(!psm)LOG("no primary selection\n");else{struct zwp_primary_selection_source_v1*q=zwp_primary_selection_device_manager_v1_create_source(psm);zwp_primary_selection_source_v1_add_listener(q,&psl,0);zwp_primary_selection_source_v1_offer(q,"text/plain");zwp_primary_selection_device_v1_set_selection(psd,q,c[0]=='b'?1:press_serial);}}
+ else if(!strcmp(c,"sync")){wl_display_roundtrip(dpy);LOG("synced\n");return;}
  else if(!strcmp(c,"quit"))exit(0); LOG("did %s\n",c);} 
 int main(int argc,char**argv){dpy=wl_display_connect(0);if(!dpy)return 3;struct wl_registry*r=wl_display_get_registry(dpy);wl_registry_add_listener(r,&rl,0);wl_display_roundtrip(dpy);
  xdg_wm_base_add_listener(wm,&wl,0);if(seat)wl_seat_add_listener(seat,&sl,0);if(argc>1)me=argv[1];if(ddm&&seat){dd=wl_data_device_manager_get_data_device(ddm,seat);wl_data_device_add_listener(dd,&ddl,0);}if(psm&&seat){psd=zwp_primary_selection_device_manager_v1_get_device(psm,seat);zwp_primary_selection_device_v1_add_listener(psd,&pdl,0);}signal(SIGCHLD,SIG_IGN);
