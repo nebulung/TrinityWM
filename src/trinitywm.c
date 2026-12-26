@@ -4078,9 +4078,7 @@ static void xdg_toplevel_request_maximize(
 		struct wl_listener *listener, void *data) {
 	/* This event is raised when a client would like to maximize itself,
 	 * typically because the user clicked on the maximize button on
-	 * client-side decorations. TrinityWM doesn't support maximization yet, but
-	 * to conform to xdg-shell protocol we still must send a configure.
-	 * wlr_xdg_surface_schedule_configure() is used to send an empty reply. */
+	 * client-side decorations. A per-app rule can deny it. */
 	struct xdg_view *xv = wl_container_of(listener, xv, request_maximize);
 	if (xv->view.mapped && !(xv->view.rule_deny & RULE_DENY_MAXIMIZE)) {
 		view_maximize(&xv->view, xv->xdg_toplevel->requested.maximized ?

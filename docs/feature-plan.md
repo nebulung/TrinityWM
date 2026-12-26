@@ -1,7 +1,9 @@
 # TrinityWM feature plan
 
-Status: **proposal, waiting for approval.** Nothing here is built yet
-unless it says so.
+Status: **approved 2026-12-25**, with the choices in
+[feature-plan-decisions.md](feature-plan-decisions.md); where the two differ,
+the decisions win. This is the plan as it was approved, so it doesn't track
+what is built: see [README.md](../README.md) and [HANDOFF.md](../HANDOFF.md).
 
 TrinityWM takes the best idea from PekWM, Openbox and Emerald in every
 area, and puts them in one skinnable Wayland window manager. It should also

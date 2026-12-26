@@ -137,7 +137,7 @@ with `trinitywm-ctl` and checks `trinitywm-ctl windows`.
 - Add a regression test for each bug in A that can be reached this way.
 - Run it with AddressSanitizer as well.
 
-## D. Split `src/trinitywm.c` (4,286 lines)
+## D. Split `src/trinitywm.c` (about 4,800 lines)
 
 Do it after C, so the tests catch mistakes. Move code only, with no behaviour
 changes in the same commit. Suggested files: input, windows and focus,
@@ -147,11 +147,8 @@ outputs, xdg-shell with decorations, and startup. `frame_set_dialog()`,
 
 ## E. Docs
 
-- `HANDOFF.md`: done 2026-12-25.
-- `docs/feature-plan.md`: the header says it is waiting for approval; it was
-  approved in `feature-plan-decisions.md`.
-- The comment in `xdg_toplevel_request_maximize()` says maximising isn't
-  supported.
+**Done 2026-12-25:** `HANDOFF.md`, the header of `docs/feature-plan.md`, and the
+comment in `xdg_toplevel_request_maximize()`.
 
 ## F. Then
 
