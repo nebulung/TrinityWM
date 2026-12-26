@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <signal.h>
 #include <unistd.h>
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
@@ -28,11 +29,24 @@ static void tclose(void*d,struct xdg_toplevel*t){exit(0);} static void tb(void*d
 static const struct xdg_toplevel_listener tl={tconf,tclose,tb,tc};
 static void pconf(void*d,struct xdg_popup*p,int x,int y,int w,int h){pop.w=w;pop.h=h;LOG("popup at %d,%d %dx%d\n",x,y,w,h);} static void pdone(void*d,struct xdg_popup*p){LOG("popup done\n");} static void prep(void*d,struct xdg_popup*p,uint32_t t){LOG("popup repositioned %u\n",t);} 
 static const struct xdg_popup_listener pl={pconf,pdone,prep};
+// Drag and drop. The text offered is the client's title.
+static struct wl_data_device_manager *ddm; static struct wl_data_device *dd; static struct wl_data_offer *dnd; static uint32_t press_serial; static const char *me="tc";
+static void readback(const char*what,int fd){fflush(stdout);if(fork()==0){char b[200];size_t n=0;ssize_t k;while(n<sizeof(b)-1&&(k=read(fd,b+n,sizeof(b)-1-n))>0)n+=k;b[n]=0;LOG("%s got \"%s\"\n",what,b);_exit(0);}close(fd);}
+static void st(void*d,struct wl_data_source*s,const char*m){} static void ssend(void*d,struct wl_data_source*s,const char*m,int fd){if(write(fd,me,strlen(me))<0)LOG("write failed\n");close(fd);} static void scan(void*d,struct wl_data_source*s){LOG("drag cancelled\n");wl_data_source_destroy(s);} 
+static void sdrop(void*d,struct wl_data_source*s){LOG("drag dropped\n");} static void sfin(void*d,struct wl_data_source*s){LOG("drag finished\n");wl_data_source_destroy(s);} static void sact(void*d,struct wl_data_source*s,uint32_t a){}
+static const struct wl_data_source_listener dsl={st,ssend,scan,sdrop,sfin,sact};
+static void doff(void*d,struct wl_data_device*x,struct wl_data_offer*o){} 
+static void dent(void*d,struct wl_data_device*x,uint32_t ser,struct wl_surface*f,wl_fixed_t a,wl_fixed_t b,struct wl_data_offer*o){LOG("dnd enter %.0f,%.0f\n",wl_fixed_to_double(a),wl_fixed_to_double(b));dnd=o;if(o){wl_data_offer_accept(o,ser,"text/plain");wl_data_offer_set_actions(o,1,1);}}
+static void dlea(void*d,struct wl_data_device*x){LOG("dnd leave\n");dnd=0;} static void dmot(void*d,struct wl_data_device*x,uint32_t t,wl_fixed_t a,wl_fixed_t b){LOG("dnd motion %.0f,%.0f\n",wl_fixed_to_double(a),wl_fixed_to_double(b));}
+static void ddro(void*d,struct wl_data_device*x){int p[2];LOG("dnd drop\n");if(!dnd||pipe(p))return;wl_data_offer_receive(dnd,"text/plain",p[1]);wl_display_flush(dpy);close(p[1]);readback("dnd",p[0]);wl_data_offer_finish(dnd);wl_data_offer_destroy(dnd);dnd=0;}
+static void dsel(void*d,struct wl_data_device*x,struct wl_data_offer*o){} static const struct wl_data_device_listener ddl={doff,dent,dlea,dmot,ddro,dsel};
+static void drag(uint32_t serial){struct wl_data_source*q=wl_data_device_manager_create_data_source(ddm);wl_data_source_add_listener(q,&dsl,0);wl_data_source_offer(q,"text/plain");wl_data_source_set_actions(q,1);
+ struct wl_surface*i=wl_compositor_create_surface(comp);wl_data_device_start_drag(dd,q,top.s,i,serial);wl_surface_attach(i,buf(40,40,0xff33cc33),0,0);wl_surface_damage(i,0,0,99,99);wl_surface_commit(i);} 
 static void ping(void*d,struct xdg_wm_base*b,uint32_t s){xdg_wm_base_pong(b,s);} static const struct xdg_wm_base_listener wl={ping};
 static void pe(void*d,struct wl_pointer*p,uint32_t s,struct wl_surface*f,wl_fixed_t x,wl_fixed_t y){LOG("ptr enter %.0f,%.0f\n",wl_fixed_to_double(x),wl_fixed_to_double(y));}
 static void ple(void*d,struct wl_pointer*p,uint32_t s,struct wl_surface*f){LOG("ptr leave\n");}
 static void pm(void*d,struct wl_pointer*p,uint32_t t,wl_fixed_t x,wl_fixed_t y){LOG("ptr motion %.0f,%.0f\n",wl_fixed_to_double(x),wl_fixed_to_double(y));}
-static void pb(void*d,struct wl_pointer*p,uint32_t s,uint32_t t,uint32_t b,uint32_t st){LOG("ptr button %u %u\n",b,st);}
+static void pb(void*d,struct wl_pointer*p,uint32_t s,uint32_t t,uint32_t b,uint32_t st){if(st)press_serial=s;LOG("ptr button %u %u\n",b,st);}
 static void pa(void*d,struct wl_pointer*p,uint32_t t,uint32_t a,wl_fixed_t v){} static void pf(void*d,struct wl_pointer*p){} static void pas(void*d,struct wl_pointer*p,uint32_t a){} static void past(void*d,struct wl_pointer*p,uint32_t t,uint32_t a){} static void pad(void*d,struct wl_pointer*p,uint32_t a,int32_t v){}
 static const struct wl_pointer_listener ptl={pe,ple,pm,pb,pa,pf,pas,past,pad};
 static void km(void*d,struct wl_keyboard*k,uint32_t f,int fd,uint32_t s){close(fd);} static void ke(void*d,struct wl_keyboard*k,uint32_t s,struct wl_surface*f,struct wl_array*a){LOG("kbd enter\n");} static void kl(void*d,struct wl_keyboard*k,uint32_t s,struct wl_surface*f){LOG("kbd leave\n");}
@@ -42,7 +56,7 @@ static void caps(void*d,struct wl_seat*s,uint32_t c){static bool P,K; if((c&1)&&
 static void sn(void*d,struct wl_seat*s,const char*n){} static const struct wl_seat_listener sl={caps,sn};
 static void glob(void*d,struct wl_registry*r,uint32_t n,const char*i,uint32_t v){
 #define B(I,ptr,ver) if(!strcmp(i,I.name)) ptr=wl_registry_bind(r,n,&I,v<ver?v:ver)
- B(wl_compositor_interface,comp,4); B(wl_shm_interface,shm,1); B(wl_seat_interface,seat,5); B(xdg_wm_base_interface,wm,3); B(zxdg_decoration_manager_v1_interface,deco,1); B(zwp_keyboard_shortcuts_inhibit_manager_v1_interface,inhib,1);} 
+ B(wl_compositor_interface,comp,4); B(wl_shm_interface,shm,1); B(wl_seat_interface,seat,5); B(xdg_wm_base_interface,wm,3); B(wl_data_device_manager_interface,ddm,3); B(zxdg_decoration_manager_v1_interface,deco,1); B(zwp_keyboard_shortcuts_inhibit_manager_v1_interface,inhib,1);} 
 static void gone(void*d,struct wl_registry*r,uint32_t n){} static const struct wl_registry_listener rl={glob,gone};
 static struct xdg_positioner*positioner(int x,int y){struct xdg_positioner*q=xdg_wm_base_create_positioner(wm);xdg_positioner_set_size(q,200,150);xdg_positioner_set_anchor_rect(q,x,y,1,1);xdg_positioner_set_anchor(q,XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT);xdg_positioner_set_gravity(q,XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);xdg_positioner_set_constraint_adjustment(q,1|2|4|8);return q;}
 static void cmd(char*l){int a=0,b=0;char c[32]="";sscanf(l,"%31s %d %d",c,&a,&b);
@@ -55,9 +69,10 @@ static void cmd(char*l){int a=0,b=0;char c[32]="";sscanf(l,"%31s %d %d",c,&a,&b)
  else if(!strcmp(c,"sub")){static struct win sub={.w=200,.h=150,.want=1,.name="sub"};sub.s=wl_compositor_create_surface(comp);sub.x=xdg_wm_base_get_xdg_surface(wm,sub.s);xdg_surface_add_listener(sub.x,&xl,&sub);sub.p=xdg_surface_get_popup(sub.x,pop.x,positioner(a,b));xdg_popup_add_listener(sub.p,&pl,0);wl_surface_commit(sub.s);}
  else if(!strcmp(c,"repos")){xdg_popup_reposition(pop.p,positioner(a,b),7);} 
  else if(!strcmp(c,"inhibit")){zwp_keyboard_shortcuts_inhibit_manager_v1_inhibit_shortcuts(inhib,top.s,seat);}
+ else if(!strcmp(c,"drag"))drag(press_serial); else if(!strcmp(c,"baddrag"))drag(1);
  else if(!strcmp(c,"quit"))exit(0); LOG("did %s\n",c);} 
 int main(int argc,char**argv){dpy=wl_display_connect(0);if(!dpy)return 3;struct wl_registry*r=wl_display_get_registry(dpy);wl_registry_add_listener(r,&rl,0);wl_display_roundtrip(dpy);
- xdg_wm_base_add_listener(wm,&wl,0);if(seat)wl_seat_add_listener(seat,&sl,0);
+ xdg_wm_base_add_listener(wm,&wl,0);if(seat)wl_seat_add_listener(seat,&sl,0);if(argc>1)me=argv[1];if(ddm&&seat){dd=wl_data_device_manager_get_data_device(ddm,seat);wl_data_device_add_listener(dd,&ddl,0);}signal(SIGCHLD,SIG_IGN);
  top.s=wl_compositor_create_surface(comp);top.x=xdg_wm_base_get_xdg_surface(wm,top.s);xdg_surface_add_listener(top.x,&xl,&top);top.t=xdg_surface_get_toplevel(top.x);xdg_toplevel_add_listener(top.t,&tl,0);
  xdg_toplevel_set_title(top.t,argc>1?argv[1]:"tc");xdg_toplevel_set_app_id(top.t,argc>1?argv[1]:"tc");
  if(deco)zxdg_toplevel_decoration_v1_set_mode(zxdg_decoration_manager_v1_get_toplevel_decoration(deco,top.t),2);

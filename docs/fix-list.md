@@ -87,6 +87,9 @@ listed here were found and fixed on the way:
 - No key or modifier is stuck after coming back, in TrinityWM or in an app.
 - It works during a drag, in a key chain and with a frozen app focused.
 
+**Item 2 done 2026-12-25** (`tests/wm/drag.sh`). Mouse only: TrinityWM has no
+touch input yet.
+
 1. **Ctrl+Alt+F1 to F12, before the TTY test.** Handle
    `XKB_KEY_XF86Switch_VT_1` to `_12` with `wlr_session_change_vt()`.
    `wlr_backend_autocreate()` is passed NULL for the session now; keep it

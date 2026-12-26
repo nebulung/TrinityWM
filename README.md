@@ -42,6 +42,7 @@ allows "or later", keeping their notices and marking changes. See
   separate attract and resist distances.
 - Move and Resize also work from the keyboard, with the arrow keys. During
   any move or resize, Esc puts the window back and Enter keeps it.
+- Drag and drop between apps, with the app's drag icon.
 - Shortcuts, Mod+drag, the terminal and the theme are set in
   `~/.config/trinitywm/trinitywm.conf` (see `config/trinitywm.conf`).
 - Themes are folders with a `theme.conf` and PNGs. A missing or broken

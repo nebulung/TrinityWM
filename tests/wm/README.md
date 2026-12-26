@@ -8,7 +8,8 @@ doesn't run them.
 - `client.c`: a scripted Wayland client, built as `build/test_client`. It takes
   its title as an argument, reads commands on stdin and prints events. Commands:
   `map`, `draw`, `unmap`, `min`, `max`, `full`, `popup X Y`, `sub X Y`,
-  `repos X Y`, `geo X Y`, `inhibit` (ask for every shortcut), `quit`.
+  `repos X Y`, `geo X Y`, `inhibit` (ask for every shortcut), `drag` (with the
+  button held), `baddrag` (with a wrong serial), `quit`.
 - `nest.sh`: starts Xephyr with TrinityWM inside. The other scripts source it.
 - `reload.sh BUILD_DIR [opening]`: needs no display (headless wlroots).
 - `vt-shim.c`: preloaded by `vt.sh`. It gives TrinityWM a stand-in session and

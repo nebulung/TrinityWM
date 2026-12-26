@@ -104,6 +104,7 @@ struct trinitywm_server {
 	struct wlr_scene_tree *view_tree;    /* windows, in layers: */
 	struct wlr_scene_tree *layers[FRAME_LAYERS];
 	struct wlr_scene_tree *overlay_tree; /* popups, above every window */
+	struct wlr_scene_tree *drag_tree;    /* the drag icon, on top of all */
 	/* Apps such as VMs and remote desktops may ask for every key. */
 	struct wlr_keyboard_shortcuts_inhibit_manager_v1 *inhibit_mgr;
 	struct wl_listener new_inhibitor;
@@ -139,6 +140,9 @@ struct trinitywm_server {
 	struct wl_listener new_input;
 	struct wl_listener request_cursor;
 	struct wl_listener request_set_selection;
+	struct wl_listener request_start_drag;
+	struct wl_listener start_drag;
+	struct wl_listener drag_destroy;
 	struct wl_list keyboards;
 	enum trinitywm_cursor_mode cursor_mode;
 	struct view *grabbed_view;
@@ -657,6 +661,8 @@ static struct view *view_at(struct trinitywm_server *server, double lx,
 	struct wlr_surface **surface, double *sx, double *sy);
 
 static void reset_chains(struct trinitywm_server *server, int break_chroots);
+static void process_cursor_motion(struct trinitywm_server *server,
+	uint32_t time);
 
 /* The resize edges of an edge or corner context, or 0. */
 static uint32_t context_edges(int context) {
@@ -2208,14 +2214,70 @@ static void seat_request_set_selection(struct wl_listener *listener, void *data)
 	wlr_seat_set_selection(server->seat, event->source, event->serial);
 }
 
+/* An app wants to start a drag and drop: only with the button that is held
+ * down on it now, and not while TrinityWM moves a window with it. */
+static void seat_request_start_drag(struct wl_listener *listener, void *data) {
+	struct trinitywm_server *server = wl_container_of(
+			listener, server, request_start_drag);
+	struct wlr_seat_request_start_drag_event *event = data;
+	if (!server->seat->drag &&
+			server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH &&
+			wlr_seat_validate_pointer_grab_serial(server->seat,
+				event->origin, event->serial)) {
+		wlr_seat_start_pointer_drag(server->seat, event->drag,
+			event->serial);
+		return;
+	}
+	/* This also tells the app that the drag is cancelled. */
+	wlr_data_source_destroy(event->drag->source);
+}
+
+static void seat_start_drag(struct wl_listener *listener, void *data) {
+	struct trinitywm_server *server = wl_container_of(
+			listener, server, start_drag);
+	struct wlr_drag *drag = data;
+	wl_signal_add(&drag->events.destroy, &server->drag_destroy);
+	if (drag->icon) {
+		/* It goes away with the icon. */
+		wlr_scene_drag_icon_create(server->drag_tree, drag->icon);
+		wlr_scene_node_set_position(&server->drag_tree->node,
+			server->cursor->x, server->cursor->y);
+	}
+}
+
+/* The drag is over. While it lasted the seat ignored focus changes, and no
+ * window had the pointer, so bring both up to date. */
+static void seat_drag_destroy(struct wl_listener *listener, void *data) {
+	struct trinitywm_server *server = wl_container_of(
+			listener, server, drag_destroy);
+	wl_list_remove(&server->drag_destroy.link);
+	struct wlr_seat *seat = server->seat;
+	struct view *view = focused_view(server);
+	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(seat);
+	if (view && keyboard && !view->frame->iconified) {
+		wlr_seat_keyboard_notify_enter(seat, view->impl->surface(view),
+			keyboard->keycodes, keyboard->num_keycodes,
+			&keyboard->modifiers);
+	} else if (!view) {
+		wlr_seat_keyboard_notify_clear_focus(seat);
+	}
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	process_cursor_motion(server, now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
 /* What is under the pointer at lx, ly: the view whose frame holds it, and
  * the app's own surface if the pointer is over one rather than the frame. */
 static struct view *view_at(struct trinitywm_server *server, double lx,
 		double ly, struct wlr_scene_node **node_out,
 		struct wlr_surface **surface, double *sx, double *sy) {
 	*surface = NULL;
+	/* Not the whole scene: a drag icon is always under the pointer. */
 	struct wlr_scene_node *node = wlr_scene_node_at(
-		&server->scene->tree.node, lx, ly, sx, sy);
+		&server->overlay_tree->node, lx, ly, sx, sy);
+	if (node == NULL) {
+		node = wlr_scene_node_at(&server->view_tree->node, lx, ly, sx, sy);
+	}
 	if (node_out) {
 		*node_out = node;
 	}
@@ -2893,6 +2955,8 @@ static struct wlr_surface *held_surface(struct trinitywm_server *server,
 }
 
 static void process_cursor_motion(struct trinitywm_server *server, uint32_t time) {
+	wlr_scene_node_set_position(&server->drag_tree->node, server->cursor->x,
+		server->cursor->y);
 	/* If the mode is non-passthrough, delegate to those functions. */
 	if (server->grab_keys) {
 		return;
@@ -4473,6 +4537,7 @@ int main(int argc, char *argv[]) {
 	}
 	server.overlay_tree = wlr_scene_tree_create(&server.scene->tree);
 	server.chain_popup = popup_create(server.overlay_tree);
+	server.drag_tree = wlr_scene_tree_create(&server.scene->tree);
 
 	/* Set up xdg-shell version 3. The xdg-shell is a Wayland protocol which is
 	 * used for application windows. For more detail on shells, refer to
@@ -4556,6 +4621,12 @@ int main(int argc, char *argv[]) {
 	server.request_set_selection.notify = seat_request_set_selection;
 	wl_signal_add(&server.seat->events.request_set_selection,
 			&server.request_set_selection);
+	server.request_start_drag.notify = seat_request_start_drag;
+	wl_signal_add(&server.seat->events.request_start_drag,
+			&server.request_start_drag);
+	server.start_drag.notify = seat_start_drag;
+	wl_signal_add(&server.seat->events.start_drag, &server.start_drag);
+	server.drag_destroy.notify = seat_drag_destroy;
 
 	/* Add a Unix socket to the Wayland display. */
 	const char *socket = wl_display_add_socket_auto(server.wl_display);
