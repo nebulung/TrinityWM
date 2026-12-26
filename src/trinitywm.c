@@ -351,9 +351,10 @@ static void focus_view(struct view *view) {
 	}
 	if (!wl_list_empty(&server->views)) {
 		struct view *prev = wl_container_of(server->views.next, prev, link);
-		if (prev == view &&
+		if (prev == view && view->frame->focused &&
 				seat->keyboard_state.focused_surface == surface) {
-			/* Don't re-focus an already focused view. */
+			/* Don't re-focus an already focused view. Its frame isn't
+			 * focused if it just moved there as a tab. */
 			return;
 		}
 		if (prev != view) {
@@ -992,6 +993,7 @@ static void take_tab_out(struct view *view) {
 	struct frame *f = view->frame;
 	if (f->view == view && frame_count_views(f) > 1) {
 		show_tab(frame_view_rel(f, view, 1));
+		frame_set_focused(f, false); /* any focus leaves with the tab */
 	}
 	frame_remove_view(f, view);
 }
