@@ -56,6 +56,8 @@
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_pointer.h>
+#include <wlr/types/wlr_primary_selection.h>
+#include <wlr/types/wlr_primary_selection_v1.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_server_decoration.h>
@@ -140,6 +142,7 @@ struct trinitywm_server {
 	struct wl_listener new_input;
 	struct wl_listener request_cursor;
 	struct wl_listener request_set_selection;
+	struct wl_listener request_set_primary;
 	struct wl_listener request_start_drag;
 	struct wl_listener start_drag;
 	struct wl_listener drag_destroy;
@@ -2214,6 +2217,16 @@ static void seat_request_set_selection(struct wl_listener *listener, void *data)
 	wlr_seat_set_selection(server->seat, event->source, event->serial);
 }
 
+/* The primary selection: text is selected, for a middle click to paste.
+ * wlroots has checked the serial already. */
+static void seat_request_set_primary(struct wl_listener *listener, void *data) {
+	struct trinitywm_server *server = wl_container_of(
+			listener, server, request_set_primary);
+	struct wlr_seat_request_set_primary_selection_event *event = data;
+	wlr_seat_set_primary_selection(server->seat, event->source,
+		event->serial);
+}
+
 /* An app wants to start a drag and drop: only with the button that is held
  * down on it now, and not while TrinityWM moves a window with it. */
 static void seat_request_start_drag(struct wl_listener *listener, void *data) {
@@ -3103,11 +3116,20 @@ static void start_press(struct trinitywm_server *server,
 		server->button_pressed = button;
 		update_buttons(server);
 	}
+	/* Focus first, then the click: an app only learns what a middle click
+	 * would paste when it gets the keyboard. But an open menu sees the click
+	 * first, because no window can get the keyboard until it closes. */
+	bool menu = wlr_seat_pointer_has_grab(server->seat);
+	if (!menu) {
+		fire_press(server, MOUSE_PRESS);
+	}
 	if (!swallowed) {
 		wlr_seat_pointer_notify_button(server->seat, event->time_msec,
 			event->button, event->state);
 	}
-	fire_press(server, MOUSE_PRESS);
+	if (menu) {
+		fire_press(server, MOUSE_PRESS);
+	}
 }
 
 /* Send a button to the app. After its last button comes up outside the
@@ -4505,6 +4527,7 @@ int main(int argc, char *argv[]) {
 	wlr_compositor_create(server.wl_display, 5, server.renderer);
 	wlr_subcompositor_create(server.wl_display);
 	wlr_data_device_manager_create(server.wl_display);
+	wlr_primary_selection_v1_device_manager_create(server.wl_display);
 
 	/* Creates an output layout, which a wlroots utility for working with an
 	 * arrangement of screens in a physical layout. */
@@ -4621,6 +4644,9 @@ int main(int argc, char *argv[]) {
 	server.request_set_selection.notify = seat_request_set_selection;
 	wl_signal_add(&server.seat->events.request_set_selection,
 			&server.request_set_selection);
+	server.request_set_primary.notify = seat_request_set_primary;
+	wl_signal_add(&server.seat->events.request_set_primary_selection,
+			&server.request_set_primary);
 	server.request_start_drag.notify = seat_request_start_drag;
 	wl_signal_add(&server.seat->events.request_start_drag,
 			&server.request_start_drag);

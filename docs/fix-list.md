@@ -90,6 +90,14 @@ listed here were found and fixed on the way:
 **Item 2 done 2026-12-25** (`tests/wm/drag.sh`). Mouse only: TrinityWM has no
 touch input yet.
 
+**Item 3 done 2026-12-25** (`tests/wm/primary.sh`). A press now runs its own
+actions, such as Focus, before the app gets the click, so a middle click pastes
+into a window that wasn't focused.
+
+Found on the way, not fixed: after a click outside an open menu closes it, a
+second click without moving the mouse doesn't reach the window under it. The
+pointer needs re-entering when a menu's grab ends.
+
 1. **Ctrl+Alt+F1 to F12, before the TTY test.** Handle
    `XKB_KEY_XF86Switch_VT_1` to `_12` with `wlr_session_change_vt()`.
    `wlr_backend_autocreate()` is passed NULL for the session now; keep it

@@ -103,6 +103,7 @@ test_client_src = ['tests/wm/client.c']
 foreach name, xml : {
   'xdg-shell': 'stable/xdg-shell/xdg-shell.xml',
   'xdg-decoration': 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml',
+  'primary-selection': 'unstable/primary-selection/primary-selection-unstable-v1.xml',
   'keyboard-shortcuts-inhibit': 'unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml',
 }
   test_client_src += custom_target(name + '-client-protocol.h',
