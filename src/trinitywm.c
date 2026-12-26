@@ -109,6 +109,7 @@ struct trinitywm_server {
 	struct wlr_xdg_shell *xdg_shell;
 	struct wl_listener new_xdg_surface;
 	struct wl_list views; /* mapped views, front (focused) first */
+	struct wl_list frames; /* every frame, also those of hidden windows */
 
 	/* Decorations: xdg-decoration, and KDE's older protocol that some GTK3
 	 * and Qt apps use instead. */
@@ -840,8 +841,18 @@ static void view_iconify(struct view *view) {
 
 /* ---- Tabs ---------------------------------------------------------------- */
 
+/* Every frame is made here and goes in destroy_frame(), so that a reload
+ * can reach them all. */
+static struct frame *new_frame(struct trinitywm_server *server,
+		enum frame_layer layer, struct view *view, const struct theme *theme) {
+	struct frame *f = frame_create(server->layers[layer], view, theme);
+	wl_list_insert(&server->frames, &f->link);
+	return f;
+}
+
 static void destroy_frame(struct trinitywm_server *server, struct frame *f) {
 	forget_buttons(server, f);
+	wl_list_remove(&f->link);
 	if (server->tagged == f) {
 		server->tagged = NULL;
 	}
@@ -1206,8 +1217,7 @@ static struct wlr_box outer_box(struct view *view) {
 static void detach_to(struct view *view, struct wlr_box o) {
 	struct trinitywm_server *server = view->server;
 	struct frame *from = view->frame;
-	struct frame *f = frame_create(server->layers[from->layer], NULL,
-		from->base);
+	struct frame *f = new_frame(server, from->layer, NULL, from->base);
 	f->layer = from->layer;
 	frame_set_scale(f, from->scale);
 	take_tab_out(view);
@@ -3565,8 +3575,8 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	if (frame_count_views(f) > 1) {
 		/* Out of the tabs, into a hidden frame of its own until it is
 		 * shown again. */
-		struct frame *own = frame_create(server->layers[FRAME_LAYER_NORMAL],
-			NULL, f->base);
+		struct frame *own = new_frame(server, FRAME_LAYER_NORMAL, NULL,
+			f->base);
 		take_tab_out(view);
 		frame_add_view(own, view, NULL);
 	} else if (server->tagged == f) {
@@ -3739,8 +3749,8 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	view->id = ++server->last_view_id;
 	wl_list_init(&view->link);
 	xv->xdg_toplevel = xdg_surface->toplevel;
-	struct frame *frame = frame_create(server->layers[FRAME_LAYER_NORMAL],
-		view, server->theme);
+	struct frame *frame = new_frame(server, FRAME_LAYER_NORMAL, view,
+		server->theme);
 	view->content = wlr_scene_xdg_surface_create(frame->tree, xdg_surface);
 	xdg_surface->data = view->content;
 
@@ -3879,9 +3889,14 @@ static int reconfigure(struct trinitywm_server *server) {
 	server->settings = settings;
 	struct theme *old = server->theme;
 	server->theme = theme;
+	/* Every frame, not just those of mapped windows: a window still opening
+	 * or hidden by its app must not keep the old theme. */
+	struct frame *f;
+	wl_list_for_each(f, &server->frames, link) {
+		frame_set_theme(f, theme);
+	}
 	struct view *view, *tmp;
 	wl_list_for_each(view, &server->views, link) {
-		frame_set_theme(view->frame, theme);
 		if (view->frame->maximized) {
 			apply_geometry(view); /* the border may have changed */
 		}
@@ -4124,6 +4139,7 @@ int main(int argc, char *argv[]) {
 	 * https://drewdevault.com/2018/07/29/Wayland-shells.html.
 	 */
 	wl_list_init(&server.views);
+	wl_list_init(&server.frames);
 	server.xdg_shell = wlr_xdg_shell_create(server.wl_display, 3);
 	server.new_xdg_surface.notify = server_new_xdg_surface;
 	wl_signal_add(&server.xdg_shell->events.new_surface,

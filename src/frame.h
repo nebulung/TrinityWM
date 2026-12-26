@@ -58,6 +58,7 @@ struct frame_button {
 };
 
 struct frame {
+	struct wl_list link;              /* server->frames */
 	struct view *view;                /* the tab shown */
 	struct wl_list views;             /* every tab, in order */
 	const struct theme *base;         /* the theme, for every frame */
