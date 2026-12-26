@@ -10,6 +10,14 @@ Check wlroots calls against the installed 0.17.1 headers.
 
 ## A. Bugs, in this order
 
+**Done 2026-12-25.** All six were real, and each was reproduced before it was
+fixed. `NextWindow` and `PreviousWindow` are on Alt+Tab and Alt+Shift+Tab, and
+on Mod+N and Mod+P, which also work nested (the user's choice). Two bugs not
+listed here were found and fixed on the way:
+
+- A fullscreen window getting focus back crashed TrinityWM.
+- After Detach or AttachClientInNextFrame, no window counted as focused.
+
 ### 1. Reload can use a freed theme
 - **Where:** `reconfigure()` in `src/trinitywm.c`.
 - **Cause:** it calls `frame_set_theme()` only for windows in
