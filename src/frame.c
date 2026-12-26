@@ -498,7 +498,8 @@ void frame_add_view(struct frame *frame, struct view *view,
 		/* Below the buttons, which may overlap it. */
 		wlr_scene_node_place_above(&view->content->node, &frame->image->node);
 	}
-	frame_show_view(frame, view);
+	/* Among other tabs it stays hidden until it is shown or focused. */
+	frame_show_view(frame, frame->view ? frame->view : view);
 	frame_update_decorated(frame);
 }
 

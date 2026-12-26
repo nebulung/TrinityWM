@@ -1011,6 +1011,7 @@ static void move_to_frame(struct view *view, struct frame *to,
 			server->cursor_mode != TINYWL_CURSOR_GROUP) {
 		reset_cursor_mode(server);
 	}
+	bool had_focus = focused_view(server) == view;
 	struct view *shown = to->view;
 	int width, height;
 	shown->impl->get_target_size(shown, &width, &height);
@@ -1022,6 +1023,10 @@ static void move_to_frame(struct view *view, struct frame *to,
 	view->impl->set_size(view, width, height);
 	if (!from->view) {
 		destroy_frame(server, from);
+	}
+	if (had_focus) {
+		focus_view(view); /* shows it: the keyboard must not go to a
+		                   * hidden tab */
 	}
 }
 

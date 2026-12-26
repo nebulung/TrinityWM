@@ -116,7 +116,8 @@ void frame_update_variant(struct frame *frame);
  * fullscreen. */
 struct theme_box frame_border(const struct frame *frame);
 
-/* Add a tab after another (NULL: at the end) and show it. */
+/* Add a tab after another (NULL: at the end). It is shown only if it is the
+ * first; to show it, focus it. */
 void frame_add_view(struct frame *frame, struct view *view,
 	struct view *after);
 /* Take a tab out, showing its neighbour if it was shown. The caller gives
