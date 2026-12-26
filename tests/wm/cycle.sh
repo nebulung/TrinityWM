@@ -11,8 +11,8 @@ echo min >&3; sleep .3; st "one minimised itself (want three* two one(min))"
 k key ctrl+alt+p; st "Ctrl+Alt+P (want one* three two)"
 echo min >&3; sleep .3
 k keydown alt; k key Tab; st "mid at two"; k key Tab; st "mid at one, shown"; k key Tab; st "wrapped to three, one hidden again"; k key shift+Tab; st "back to one"; k key shift+Tab; st "back to two"; k keyup alt; st "released (want two* three one(min))"
-echo min >&4; echo min >&5; sleep .3; st "all minimised"; k key ctrl+alt+n; st "Ctrl+Alt+N brings one back"
+echo min >&4; sleep .3; echo min >&5; sleep .3; st "all minimised"; k key ctrl+alt+n; st "Ctrl+Alt+N brings one back"
 k key alt+Tab; k key alt+Tab; k keydown alt; k key Tab; k key Tab; st "mid"; echo unmap >&3; sleep .3; st "one closed mid-cycle"; k key Tab; k keyup alt; st "after"
-k keydown alt; k key Tab; echo min >&4; echo min >&5; sleep .3; k key Tab; ctl reload; k keyup alt; st "min+reload mid-cycle"
+k keydown alt; k key Tab; echo min >&4; sleep .3; echo min >&5; sleep .3; k key Tab; ctl reload; k keyup alt; st "min+reload mid-cycle"
 ctl action "NextWindow"; st "ctl"; ctl action "PreviousWindow; Iconify"; st "ctl, then Iconify"
 finish
