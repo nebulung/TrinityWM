@@ -3938,6 +3938,64 @@ static void xdg_toplevel_set_title(struct wl_listener *listener, void *data) {
 	frame_update(xv->view.frame);
 }
 
+/* An app's popup, such as a menu, and its listeners. */
+struct xdg_popup {
+	struct trinitywm_server *server;
+	struct wlr_xdg_popup *wlr_popup;
+	struct wl_listener reposition;
+	struct wl_listener destroy;
+};
+
+/* Keep a popup on the monitor it opens on, flipping, sliding or shrinking
+ * it as the app allows. */
+static void popup_unconstrain(struct xdg_popup *popup) {
+	struct wlr_output_layout *layout = popup->server->output_layout;
+	struct wlr_xdg_popup *wp = popup->wlr_popup;
+	/* Up through any parent menus to the window. */
+	struct wlr_xdg_surface *top = wp->base;
+	while (top && top->role == WLR_XDG_SURFACE_ROLE_POPUP) {
+		top = top->popup->parent ?
+			wlr_xdg_surface_try_from_wlr_surface(top->popup->parent) : NULL;
+	}
+	struct xdg_view *xv = top && top->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL ?
+		xdg_view_from_surface(top) : NULL;
+	if (!xv) {
+		return;
+	}
+	/* Where the window's surface starts, in layout coordinates. */
+	struct wlr_box box = view_box(&xv->view), geo;
+	xv->view.impl->get_geometry(&xv->view, &geo);
+	int left = box.x - geo.x, top_edge = box.y - geo.y;
+	/* The monitor with what the popup belongs to, such as a menu button. */
+	const struct wlr_box *anchor = &wp->scheduled.rules.anchor_rect;
+	int ax, ay;
+	wlr_xdg_popup_get_toplevel_coords(wp, anchor->x + anchor->width / 2,
+		anchor->y + anchor->height / 2, &ax, &ay);
+	double x, y;
+	wlr_output_layout_closest_point(layout, NULL, left + ax, top_edge + ay,
+		&x, &y);
+	struct wlr_box area = output_box(popup->server,
+		wlr_output_layout_output_at(layout, x, y));
+	if (area.width <= 0 || area.height <= 0) {
+		return;
+	}
+	area.x -= left;
+	area.y -= top_edge;
+	wlr_xdg_popup_unconstrain_from_box(wp, &area);
+}
+
+static void popup_reposition(struct wl_listener *listener, void *data) {
+	struct xdg_popup *popup = wl_container_of(listener, popup, reposition);
+	popup_unconstrain(popup);
+}
+
+static void popup_handle_destroy(struct wl_listener *listener, void *data) {
+	struct xdg_popup *popup = wl_container_of(listener, popup, destroy);
+	wl_list_remove(&popup->reposition.link);
+	wl_list_remove(&popup->destroy.link);
+	free(popup);
+}
+
 static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 	/* This event is raised when wlr_xdg_shell receives a new xdg surface from a
 	 * client, either a toplevel (application window) or popup. */
@@ -3958,6 +4016,15 @@ static void server_new_xdg_surface(struct wl_listener *listener, void *data) {
 		struct wlr_scene_tree *parent_tree = parent->data;
 		xdg_surface->data = wlr_scene_xdg_surface_create(
 			parent_tree, xdg_surface);
+		struct xdg_popup *popup = calloc(1, sizeof(*popup));
+		popup->server = server;
+		popup->wlr_popup = xdg_surface->popup;
+		popup->reposition.notify = popup_reposition;
+		wl_signal_add(&xdg_surface->popup->events.reposition,
+			&popup->reposition);
+		popup->destroy.notify = popup_handle_destroy;
+		wl_signal_add(&xdg_surface->events.destroy, &popup->destroy);
+		popup_unconstrain(popup);
 		return;
 	}
 	assert(xdg_surface->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL);
