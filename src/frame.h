@@ -86,6 +86,10 @@ struct frame {
 	struct wlr_box restore;           /* the window's box before maximise
 	                                   * or fullscreen, layout coordinates */
 	double scale;                     /* pixels per logical pixel to draw at */
+	/* While NextWindow is walking the windows: its place in the stacking,
+	 * from 1 at the bottom, and whether it was iconified at the start. */
+	int cycle_z;
+	bool cycle_iconified;
 
 	/* What the picture was last drawn for, to redraw only on change. */
 	int drawn_width, drawn_height;

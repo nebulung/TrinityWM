@@ -77,6 +77,11 @@ static void test_defaults(void) {
 	CHECK(key(&s, SUPER | SHIFT, XKB_KEY_e) == ACTION_EXIT);
 	CHECK(key(&s, SUPER, XKB_KEY_e) == NONE);
 	CHECK(key(&s, 0, XKB_KEY_q) == NONE);
+	CHECK(key(&s, SUPER, XKB_KEY_n) == ACTION_NEXTWINDOW);
+	CHECK(key(&s, SUPER, XKB_KEY_p) == ACTION_PREVIOUSWINDOW);
+	CHECK(key(&s, SETTINGS_MOD_ALT, XKB_KEY_Tab) == ACTION_NEXTWINDOW);
+	CHECK(key(&s, SETTINGS_MOD_ALT | SETTINGS_MOD_SHIFT, XKB_KEY_Tab) ==
+		ACTION_PREVIOUSWINDOW);
 	/* Caps Lock (2) and Num Lock (16) don't get in the way. */
 	CHECK(key(&s, SUPER | 2 | 16, XKB_KEY_q) == ACTION_CLOSE);
 	CHECK(button(&s, DRAG, SUPER, BTN_LEFT) == ACTION_MOVE);

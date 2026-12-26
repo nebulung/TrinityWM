@@ -76,6 +76,8 @@ enum action_type {
 	ACTION_ATTACHCLIENTINNEXTFRAME,
 	ACTION_ATTACHCLIENTINPREVFRAME,
 	ACTION_GROUPINGDRAG,       /* drag a tab onto another frame, or off */
+	ACTION_NEXTWINDOW,         /* the window focused before, and so on */
+	ACTION_PREVIOUSWINDOW,     /* the other way: longest ago first */
 };
 
 /* The axes Maximize and its kin work on. */

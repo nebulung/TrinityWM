@@ -158,6 +158,7 @@ int main(void) {
 	RT("Execute", K, "ERR: Execute needs a command after it");
 	RT("Close now", K, "ERR: Close takes nothing after it");
 	RT("Kill", K, "ERR: Kill isn't built yet");
+	RT("nextwindow; PreviousWindow", K, "NextWindow; PreviousWindow");
 	RT("Frobnicate", K, "ERR: unknown action \"Frobnicate\"");
 	RT("Raise; Bogus", K, "ERR: unknown action \"Bogus\"");
 	RT("None; Close", K, "ERR: None must be alone");

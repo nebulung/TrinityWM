@@ -204,6 +204,13 @@ struct trinitywm_server {
 	struct wl_event_source *enter_timer;
 	int scroll_acc; /* wheel steps in 120ths, for Up and Down */
 
+	/* NextWindow and PreviousWindow, until the modifiers held at the
+	 * first press are let go. stepping: focus_view is called by them. */
+	struct {
+		bool active, stepping;
+		uint32_t mods;
+	} cycle;
+
 	struct wlr_output_layout *output_layout;
 	struct wl_listener layout_change;
 	struct wl_list outputs;
@@ -322,6 +329,7 @@ static struct view *next_focus(struct trinitywm_server *server) {
 
 static void raise_view(struct view *view);
 static void restack_fullscreen(struct trinitywm_server *server);
+static void cycle_end(struct trinitywm_server *server);
 
 static void focus_view(struct view *view) {
 	/* Note: this function only deals with keyboard focus. */
@@ -329,6 +337,9 @@ static void focus_view(struct view *view) {
 		return;
 	}
 	struct trinitywm_server *server = view->server;
+	if (!server->cycle.stepping) {
+		cycle_end(server);
+	}
 	struct wlr_seat *seat = server->seat;
 	struct wlr_surface *surface = view->impl->surface(view);
 	show_tab(view);
@@ -580,6 +591,8 @@ static bool focus_follows_mouse(struct trinitywm_server *server) {
 	return false;
 }
 
+static uint32_t keyboard_mods(struct trinitywm_server *server);
+
 static void keyboard_handle_modifiers(
 		struct wl_listener *listener, void *data) {
 	/* This event is raised when a modifier key, such as shift or alt, is
@@ -596,6 +609,10 @@ static void keyboard_handle_modifiers(
 	/* Send modifiers to the client. */
 	wlr_seat_keyboard_notify_modifiers(keyboard->server->seat,
 		&keyboard->wlr_keyboard->modifiers);
+	if (keyboard->server->cycle.active &&
+			!(keyboard_mods(keyboard->server) & keyboard->server->cycle.mods)) {
+		cycle_end(keyboard->server);
+	}
 }
 
 /* Run a shell command, detached: the child forks again and exits, so the
@@ -818,6 +835,7 @@ static void view_iconify(struct view *view) {
 	if (f->iconified || !view->mapped) {
 		return;
 	}
+	cycle_end(server);
 	if (view == server->grabbed_view) {
 		reset_cursor_mode(server);
 	}
@@ -837,6 +855,114 @@ static void view_iconify(struct view *view) {
 	if (was_focused) {
 		focus_fallback(server);
 	}
+}
+
+/* ---- NextWindow and PreviousWindow --------------------------------------- */
+
+/* Each step really focuses a window, so it looks focused, but the order the
+ * steps follow is the one from the start: otherwise the second step would
+ * lead back to the first window. Windows passed over go back to where they
+ * were in the stacking, or to being iconified. */
+static void cycle_start(struct trinitywm_server *server) {
+	int n = 0;
+	struct view *view;
+	wl_list_for_each(view, &server->views, link) {
+		view->cycle_order = n++;
+		view->frame->cycle_iconified = view->frame->iconified;
+	}
+	n = 0;
+	for (int i = 0; i < FRAME_LAYERS; i++) {
+		struct wlr_scene_node *node;
+		wl_list_for_each(node, &server->layers[i]->children, link) {
+			struct frame *f = node->data;
+			f->cycle_z = ++n;
+		}
+	}
+	/* Shift only turns the direction round, unless it is all there is. */
+	uint32_t mods = keyboard_mods(server);
+	server->cycle.mods = mods & ~WLR_MODIFIER_SHIFT ?
+		mods & ~WLR_MODIFIER_SHIFT : mods;
+	server->cycle.active = true;
+}
+
+static struct view *cycle_view(struct trinitywm_server *server, int order) {
+	struct view *view;
+	wl_list_for_each(view, &server->views, link) {
+		if (view->cycle_order == order) {
+			return view;
+		}
+	}
+	return NULL;
+}
+
+/* Every frame back to its place in the stacking at the start. */
+static void cycle_restack(struct trinitywm_server *server) {
+	int n = wl_list_length(&server->frames);
+	for (int z = 1; z <= n; z++) {
+		struct frame *f;
+		wl_list_for_each(f, &server->frames, link) {
+			if (f->cycle_z == z) {
+				wlr_scene_node_raise_to_top(&f->tree->node);
+			}
+		}
+	}
+}
+
+/* Keep the window reached. It goes to the front of the focus order, and
+ * the rest stay in the order they had. */
+static void cycle_end(struct trinitywm_server *server) {
+	if (!server->cycle.active) {
+		return;
+	}
+	server->cycle.active = false;
+	struct view *reached = focused_view(server);
+	for (int i = wl_list_length(&server->views) - 1; i >= 0; i--) {
+		struct view *view = cycle_view(server, i);
+		if (view) {
+			wl_list_remove(&view->link);
+			wl_list_insert(&server->views, &view->link);
+		}
+	}
+	if (reached) {
+		wl_list_remove(&reached->link);
+		wl_list_insert(&server->views, &reached->link);
+	}
+}
+
+/* Go to the next window in the focus order (step 1), or the previous one
+ * (-1), iconified ones too. A frame counts once, as its shown tab. Returns
+ * the window reached, or NULL if there is none. */
+static struct view *cycle_step(struct trinitywm_server *server, int step) {
+	if (!server->cycle.active) {
+		cycle_start(server);
+	}
+	int n = wl_list_length(&server->views);
+	struct view *from = focused_view(server), *to = NULL;
+	int at = from ? from->cycle_order : step > 0 ? -1 : n;
+	for (int i = 0; i < n && !to; i++) {
+		at = (at + step + n) % n;
+		struct view *view = cycle_view(server, at);
+		if (view && view == view->frame->view) {
+			to = view;
+		}
+	}
+	if (to && to != from) {
+		server->cycle.stepping = true;
+		focus_view(to);
+		server->cycle.stepping = false;
+		if (from && from->frame->cycle_iconified) {
+			forget_buttons(server, from->frame);
+			from->frame->iconified = true;
+			wlr_scene_node_set_enabled(&from->frame->tree->node, false);
+		}
+		cycle_restack(server);
+		raise_view(to);
+	}
+	if (!server->cycle.mods) {
+		/* No modifier to wait for, as from trinitywm-ctl or a chain. */
+		cycle_end(server);
+	}
+	return to;
 }
 
 /* ---- Tabs ---------------------------------------------------------------- */
@@ -1409,6 +1535,10 @@ static bool run_list(struct trinitywm_server *server,
 		if (view && kind && !(view->rule_allowed & kind)) {
 			continue; /* its rules forbid this */
 		}
+		if (a->type != ACTION_NEXTWINDOW && a->type != ACTION_PREVIOUSWINDOW &&
+				a->type != ACTION_IF && a->type != ACTION_STOP) {
+			cycle_end(server); /* doing something with the window reached */
+		}
 		switch (a->type) {
 		case ACTION_EXECUTE:
 			spawn(a->arg);
@@ -1631,6 +1761,14 @@ static bool run_list(struct trinitywm_server *server,
 				server->grab_button = server->press.button;
 			}
 			break;
+		case ACTION_NEXTWINDOW:
+		case ACTION_PREVIOUSWINDOW: {
+			/* Later actions in the list act on the window reached. */
+			struct view *to = cycle_step(server,
+				a->type == ACTION_NEXTWINDOW ? 1 : -1);
+			view = to ? to : view;
+			break;
+		}
 		case ACTION_IF:
 			if (run_list(server, test_view(a, view) ? a->then :
 					a->otherwise, view, context)) {
@@ -1920,6 +2058,7 @@ static void keyboard_handle_destroy(struct wl_listener *listener, void *data) {
 	if (keyboard->server->repeat_keyboard == keyboard) {
 		stop_repeat(keyboard->server);
 	}
+	cycle_end(keyboard->server);
 	wl_list_remove(&keyboard->modifiers.link);
 	wl_list_remove(&keyboard->key.link);
 	wl_list_remove(&keyboard->destroy.link);
@@ -3470,6 +3609,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	struct xdg_view *xv = wl_container_of(listener, xv, map);
 	struct view *view = &xv->view;
 	struct trinitywm_server *server = view->server;
+	cycle_end(server);
 
 	if (server->tagged && server->tagged != view->frame) {
 		/* A tagged frame takes new windows as tabs. */
@@ -3545,6 +3685,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	struct view *view = &xv->view;
 	struct trinitywm_server *server = view->server;
 
+	cycle_end(server);
 	/* Reset the cursor mode if the grabbed view was unmapped. */
 	if (view == server->grabbed_view) {
 		reset_cursor_mode(server);
@@ -3884,6 +4025,7 @@ static int reconfigure(struct trinitywm_server *server) {
 		theme_destroy(theme);
 		return problems;
 	}
+	cycle_end(server);
 	reset_chains(server, -1);
 	settings_finish(&server->settings);
 	server->settings = settings;

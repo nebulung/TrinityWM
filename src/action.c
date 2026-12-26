@@ -76,6 +76,8 @@ static const struct {
 	{"AttachClientInPrevFrame", ACTION_ATTACHCLIENTINPREVFRAME, ARG_NONE,
 		IN_ALL},
 	{"GroupingDrag", ACTION_GROUPINGDRAG, ARG_NONE,  ACTION_IN_MOUSE},
+	{"NextWindow",  ACTION_NEXTWINDOW,  ARG_NONE,    IN_ALL},
+	{"PreviousWindow", ACTION_PREVIOUSWINDOW, ARG_NONE, IN_ALL},
 };
 
 /* Other spellings: PekWM's, and the names TrinityWM used before. */
@@ -90,7 +92,7 @@ static const struct {
 /* In the feature plan but not built yet. */
 static const char *const planned[] = {
 	/* Openbox */
-	"ShowMenu", "NextWindow", "PreviousWindow", "DirectionalCycleWindows",
+	"ShowMenu", "DirectionalCycleWindows",
 	"DirectionalTargetWindow", "GoToDesktop", "SendToDesktop", "AddDesktop",
 	"RemoveDesktop", "ToggleShowDesktop", "Debug",
 	"Kill", "Decorate",

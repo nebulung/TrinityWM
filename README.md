@@ -106,6 +106,7 @@ Nested, Mod is Ctrl+Alt, because Cinnamon takes Alt+drag and Super:
 | Mod+Return | open a terminal |
 | Mod+Q | close the focused window |
 | Mod+Shift+E | quit TrinityWM |
+| Alt+Tab or Mod+N | next window, minimised ones included; add Shift to Alt+Tab, or use Mod+P, to go back |
 | Mod+left-drag | move a window |
 | Mod+right-drag | resize a window from the nearest corner |
 
