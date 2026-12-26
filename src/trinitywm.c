@@ -505,7 +505,8 @@ static void restack_fullscreen(struct trinitywm_server *server) {
 			continue;
 		}
 		wlr_scene_node_reparent(n, tree);
-		if (focus && focus->frame->tree->node.parent == tree) {
+		if (focus && focus->frame != v->frame &&
+				focus->frame->tree->node.parent == tree) {
 			/* Out of the top layer: under the window that took focus. */
 			wlr_scene_node_place_below(n, &focus->frame->tree->node);
 		}
