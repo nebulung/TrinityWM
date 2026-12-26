@@ -2806,6 +2806,48 @@ static bool mouse_swallows(const struct settings *s,
 	return false;
 }
 
+struct surface_search {
+	struct wlr_surface *surface;
+	bool found;
+	int x, y;
+};
+
+static void match_surface(struct wlr_scene_buffer *buffer, int sx, int sy,
+		void *data) {
+	struct surface_search *search = data;
+	struct wlr_scene_surface *scene_surface =
+		wlr_scene_surface_try_from_buffer(buffer);
+	if (scene_surface && scene_surface->surface == search->surface) {
+		search->found = true;
+		search->x = sx;
+		search->y = sy;
+	}
+}
+
+/* The surface an app's button press went to, while any button it saw pressed
+ * is still down, with the pointer's place on it in sx, sy. NULL if there is
+ * none, it is gone or hidden, or a grab decides instead: a drag and drop or
+ * an open menu, which the pointer must be able to enter. */
+static struct wlr_surface *held_surface(struct trinitywm_server *server,
+		double *sx, double *sy) {
+	struct wlr_seat *seat = server->seat;
+	struct surface_search search = {
+		.surface = seat->pointer_state.focused_surface,
+	};
+	if (!search.surface || seat->pointer_state.button_count == 0 ||
+			wlr_seat_pointer_has_grab(seat)) {
+		return NULL;
+	}
+	wlr_scene_node_for_each_buffer(&server->scene->tree.node, match_surface,
+		&search);
+	if (!search.found) {
+		return NULL;
+	}
+	*sx = server->cursor->x - search.x;
+	*sy = server->cursor->y - search.y;
+	return search.surface;
+}
+
 static void process_cursor_motion(struct trinitywm_server *server, uint32_t time) {
 	/* If the mode is non-passthrough, delegate to those functions. */
 	if (server->grab_keys) {
@@ -2839,6 +2881,13 @@ static void process_cursor_motion(struct trinitywm_server *server, uint32_t time
 			}
 		}
 	}
+	double sx, sy;
+	if (held_surface(server, &sx, &sy)) {
+		/* The app has the button: it sees the pointer wherever it goes, so
+		 * a selection or scrollbar works past the window's edge. */
+		wlr_seat_pointer_notify_motion(server->seat, time, sx, sy);
+		return;
+	}
 	update_buttons(server);
 	if (server->press.active && server->press.swallowed) {
 		/* TrinityWM has the button: apps don't see the pointer. */
@@ -2846,7 +2895,6 @@ static void process_cursor_motion(struct trinitywm_server *server, uint32_t time
 	}
 
 	/* Otherwise, find the view under the pointer and send the event along. */
-	double sx, sy;
 	struct wlr_seat *seat = server->seat;
 	struct wlr_surface *surface = NULL;
 	struct view *view = view_at(server, server->cursor->x, server->cursor->y,
@@ -2954,6 +3002,24 @@ static void start_press(struct trinitywm_server *server,
 	fire_press(server, MOUSE_PRESS);
 }
 
+/* Send a button to the app. After its last button comes up outside the
+ * surface, the pointer belongs to whatever is under it again. */
+static void forward_button(struct trinitywm_server *server,
+		struct wlr_pointer_button_event *event) {
+	double sx, sy;
+	struct wlr_surface *held = held_surface(server, &sx, &sy), *under;
+	wlr_seat_pointer_notify_button(server->seat, event->time_msec,
+		event->button, event->state);
+	if (held && server->seat->pointer_state.button_count == 0 &&
+			server->cursor_mode == TINYWL_CURSOR_PASSTHROUGH) {
+		view_at(server, server->cursor->x, server->cursor->y, NULL, &under,
+			&sx, &sy);
+		if (under != held) {
+			process_cursor_motion(server, event->time_msec);
+		}
+	}
+}
+
 /* The held button was let go. A Click is a press and release in the same
  * place without a drag; two within DoubleClickTime make a DoubleClick. */
 static void end_press(struct trinitywm_server *server,
@@ -2982,11 +3048,10 @@ static void end_press(struct trinitywm_server *server,
 		release_button(server);
 		update_buttons(server);
 	}
-	if (!server->press.swallowed) {
-		wlr_seat_pointer_notify_button(server->seat, event->time_msec,
-			event->button, event->state);
-	}
 	server->press.active = false;
+	if (!server->press.swallowed) {
+		forward_button(server, event);
+	}
 	if (server->cursor_mode == TINYWL_CURSOR_GROUP) {
 		drop_tab(server);
 	}
@@ -3020,8 +3085,7 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 		end_press(server, event, true);
 	} else if (!server->press.active || !server->press.swallowed) {
 		/* Another button while one is held goes where the first went. */
-		wlr_seat_pointer_notify_button(server->seat, event->time_msec,
-			event->button, event->state);
+		forward_button(server, event);
 	}
 }
 
