@@ -99,9 +99,10 @@ into a window that wasn't focused.
 both: switching between two layouts with a `grp:` option, and Caps Lock and
 Num Lock staying on over a reload that changes the layout.
 
-Found on the way, not fixed: after a click outside an open menu closes it, a
-second click without moving the mouse doesn't reach the window under it. The
-pointer needs re-entering when a menu's grab ends.
+Found on the way: after a click outside an open menu closed it, a second click
+without moving the mouse didn't reach the window under it. **Fixed 2026-12-25**
+(`tests/wm/menu-click.sh`): the pointer is brought up to date when a menu's
+grab ends.
 
 1. **Ctrl+Alt+F1 to F12, before the TTY test.** Handle
    `XKB_KEY_XF86Switch_VT_1` to `_12` with `wlr_session_change_vt()`.

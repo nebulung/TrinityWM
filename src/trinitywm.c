@@ -148,6 +148,11 @@ struct trinitywm_server {
 	struct wl_listener request_start_drag;
 	struct wl_listener start_drag;
 	struct wl_listener drag_destroy;
+	struct wl_listener pointer_grab_end;
+	/* A menu closed, and the window under the pointer may not know yet that
+	 * it has the pointer. */
+	bool pointer_stale;
+	struct wl_event_source *pointer_idle;
 	struct wl_list keyboards;
 	enum trinitywm_cursor_mode cursor_mode;
 	struct view *grabbed_view;
@@ -2291,6 +2296,38 @@ static void seat_drag_destroy(struct wl_listener *listener, void *data) {
 	process_cursor_motion(server, now.tv_sec * 1000 + now.tv_nsec / 1000000);
 }
 
+/* Give the pointer to whatever is under it after a menu closed. While a
+ * button is held this waits: the click that closed the menu is not the
+ * window's. */
+static void refresh_pointer(struct trinitywm_server *server) {
+	if (!server->pointer_stale || server->press.active) {
+		return;
+	}
+	server->pointer_stale = false;
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	process_cursor_motion(server, now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
+static void pointer_idle(void *data) {
+	struct trinitywm_server *server = data;
+	server->pointer_idle = NULL;
+	refresh_pointer(server);
+}
+
+/* An open menu closed. While it was open, no other app's window could have
+ * the pointer. The menu may be half destroyed here, so update later. */
+static void seat_pointer_grab_end(struct wl_listener *listener, void *data) {
+	struct trinitywm_server *server = wl_container_of(
+			listener, server, pointer_grab_end);
+	server->pointer_stale = true;
+	if (!server->pointer_idle) {
+		server->pointer_idle = wl_event_loop_add_idle(
+			wl_display_get_event_loop(server->wl_display), pointer_idle,
+			server);
+	}
+}
+
 /* What is under the pointer at lx, ly: the view whose frame holds it, and
  * the app's own surface if the pointer is over one rather than the frame. */
 static struct view *view_at(struct trinitywm_server *server, double lx,
@@ -3202,6 +3239,7 @@ static void end_press(struct trinitywm_server *server,
 		end_grab(server);
 		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
 	}
+	refresh_pointer(server);
 }
 
 static void server_cursor_button(struct wl_listener *listener, void *data) {
@@ -4675,6 +4713,9 @@ int main(int argc, char *argv[]) {
 	server.start_drag.notify = seat_start_drag;
 	wl_signal_add(&server.seat->events.start_drag, &server.start_drag);
 	server.drag_destroy.notify = seat_drag_destroy;
+	server.pointer_grab_end.notify = seat_pointer_grab_end;
+	wl_signal_add(&server.seat->events.pointer_grab_end,
+			&server.pointer_grab_end);
 
 	/* Add a Unix socket to the Wayland display. */
 	const char *socket = wl_display_add_socket_auto(server.wl_display);
@@ -4740,6 +4781,10 @@ int main(int argc, char *argv[]) {
 	}
 	ctl_destroy(server.ctl);
 	wl_list_remove(&server.new_inhibitor.link);
+	wl_list_remove(&server.pointer_grab_end.link);
+	if (server.pointer_idle) {
+		wl_event_source_remove(server.pointer_idle);
+	}
 
 	/* Once wl_display_run returns, we destroy all clients then shut down the
 	 * server. */

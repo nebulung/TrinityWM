@@ -76,6 +76,7 @@ static void cmd(char*l){int a=0,b=0;char c[32]="";sscanf(l,"%31s %d %d",c,&a,&b)
  else if(!strcmp(c,"min"))xdg_toplevel_set_minimized(top.t); else if(!strcmp(c,"max"))xdg_toplevel_set_maximized(top.t); else if(!strcmp(c,"full"))xdg_toplevel_set_fullscreen(top.t,0);
  else if(!strcmp(c,"popup")){pop.want=1;pop.s=wl_compositor_create_surface(comp);pop.x=xdg_wm_base_get_xdg_surface(wm,pop.s);xdg_surface_add_listener(pop.x,&xl,&pop);struct xdg_positioner*q=positioner(a,b);pop.p=xdg_surface_get_popup(pop.x,top.x,q);xdg_popup_add_listener(pop.p,&pl,0);wl_surface_commit(pop.s);} 
  else if(!strcmp(c,"menu")){pop.want=1;pop.s=wl_compositor_create_surface(comp);pop.x=xdg_wm_base_get_xdg_surface(wm,pop.s);xdg_surface_add_listener(pop.x,&xl,&pop);pop.p=xdg_surface_get_popup(pop.x,top.x,positioner(a,b));xdg_popup_add_listener(pop.p,&pl,0);xdg_popup_grab(pop.p,seat,press_serial);wl_surface_commit(pop.s);}
+ else if(!strcmp(c,"unmenu"))pdone(0,pop.p);
  else if(!strcmp(c,"geo")){xdg_surface_set_window_geometry(top.x,a,b,top.w-2*a,top.h-2*b);wl_surface_commit(top.s);}
  else if(!strcmp(c,"sub")){static struct win sub={.w=200,.h=150,.want=1,.name="sub"};sub.s=wl_compositor_create_surface(comp);sub.x=xdg_wm_base_get_xdg_surface(wm,sub.s);xdg_surface_add_listener(sub.x,&xl,&sub);sub.p=xdg_surface_get_popup(sub.x,pop.x,positioner(a,b));xdg_popup_add_listener(sub.p,&pl,0);wl_surface_commit(sub.s);}
  else if(!strcmp(c,"repos")){xdg_popup_reposition(pop.p,positioner(a,b),7);} 
