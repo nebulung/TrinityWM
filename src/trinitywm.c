@@ -95,6 +95,7 @@ enum trinitywm_cursor_mode {
 struct trinitywm_server {
 	struct wl_display *wl_display;
 	const char *config_path; /* -c, or NULL for the usual place */
+	bool nested; /* in another desktop's window: Mod is NestedModifier */
 	bool reconfigure_pending;
 	unsigned int last_view_id;
 	struct ctl *ctl;
@@ -4256,7 +4257,7 @@ static struct theme *load_theme(const char *name, int *problems) {
  * ~/.config/trinitywm/trinitywm.conf, then the quirks file's rules. The user's file holds only what they
  * change. Missing files mean the built-in defaults. */
 static void load_settings(struct settings *settings, const char *path,
-		int *problems) {
+		bool nested, int *problems) {
 	char buf[4096];
 	if (!path) {
 		const char *xdg = getenv("XDG_CONFIG_HOME");
@@ -4269,9 +4270,6 @@ static void load_settings(struct settings *settings, const char *path,
 		}
 		path = buf;
 	}
-	/* Nested in another desktop if wlroots will open a window in it. */
-	bool nested = getenv("WAYLAND_DISPLAY") || getenv("DISPLAY");
-
 	struct conf conf;
 	conf_init(&conf);
 	const char *system[] = {TRINITYWM_SOURCE_CONFIG,
@@ -4311,7 +4309,7 @@ static int reconfigure(struct trinitywm_server *server) {
 	wlr_log(WLR_INFO, "Reconfigure");
 	int problems = 0;
 	struct settings settings;
-	load_settings(&settings, server->config_path, &problems);
+	load_settings(&settings, server->config_path, server->nested, &problems);
 	struct theme *theme = load_theme(settings.theme, &problems);
 	if (problems > 0) {
 		wlr_log(WLR_ERROR, "Reconfigure: %d mistake%s, see above; keeping "
@@ -4494,7 +4492,10 @@ int main(int argc, char *argv[]) {
 	struct trinitywm_server server = {0};
 	server.chain = -1;
 	server.config_path = config_path;
-	load_settings(&server.settings, config_path, NULL);
+	/* Nested in another desktop if wlroots will open a window in it. Only
+	 * asked here: WAYLAND_DISPLAY is TrinityWM's own socket later on. */
+	server.nested = getenv("WAYLAND_DISPLAY") || getenv("DISPLAY");
+	load_settings(&server.settings, config_path, server.nested, NULL);
 	if (!server.settings.keymap) {
 		wlr_log(WLR_ERROR, "xkb has no keyboard layouts: is xkb-data "
 			"installed?");
